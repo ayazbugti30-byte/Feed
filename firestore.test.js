@@ -303,6 +303,28 @@ test("ChatRoom & ChatMessage full CRUD: create, read, sender update, sender dele
       .doc("msg_dm_1")
       .get()
   );
+  await assertSucceeds(
+    bobDb
+      .collection("chat_rooms")
+      .doc(directRoomId)
+      .collection("messages")
+      .doc("msg_dm_1")
+      .update({
+        readBy: [BOB_UID],
+        updatedAt: new Date(Date.now() - 250),
+      })
+  );
+  await assertFails(
+    charlieDb
+      .collection("chat_rooms")
+      .doc(directRoomId)
+      .collection("messages")
+      .doc("msg_dm_1")
+      .update({
+        readBy: [BOB_UID, CHARLIE_UID],
+        updatedAt: new Date(Date.now() - 150),
+      })
+  );
   await assertFails(
     charlieDb
       .collection("chat_rooms")
@@ -782,6 +804,69 @@ test("Message replies and permanent two-sided delete in private direct rooms", a
       .delete()
   );
 });
+
+test("Real-time typingUsers indicator updates: participant-scoped allow and spoof/outsider deny", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = pastTime();
+  const roomId = "dm_alice_bob";
+
+  await assertSucceeds(
+    aliceDb.collection("chat_rooms").doc(roomId).set({
+      type: "DIRECT",
+      title: "Bob",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      visibility: "PRIVATE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice can mark herself as typing
+  const aliceTs = pastTime();
+  await assertSucceeds(
+    aliceDb.collection("chat_rooms").doc(roomId).update({
+      typingUsers: { [ALICE_UID]: aliceTs },
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Bob can mark himself as typing alongside Alice
+  const bobTs = pastTime();
+  await assertSucceeds(
+    bobDb.collection("chat_rooms").doc(roomId).update({
+      typingUsers: { [ALICE_UID]: aliceTs, [BOB_UID]: bobTs },
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Bob CANNOT spoof or clear Alice's typing entry
+  await assertFails(
+    bobDb.collection("chat_rooms").doc(roomId).update({
+      typingUsers: { [BOB_UID]: bobTs },
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+
+  // Non-member Charlie CANNOT set typing status in Alice & Bob's private room
+  await assertFails(
+    charlieDb.collection("chat_rooms").doc(roomId).update({
+      typingUsers: { [ALICE_UID]: aliceTs, [BOB_UID]: bobTs, [CHARLIE_UID]: pastTime() },
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Alice can clear only her own typing entry
+  await assertSucceeds(
+    aliceDb.collection("chat_rooms").doc(roomId).update({
+      typingUsers: { [BOB_UID]: bobTs },
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+
 
 
 

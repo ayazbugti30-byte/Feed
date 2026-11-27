@@ -26,9 +26,11 @@ import com.example.data.firebase.MessageRepository
 import com.example.data.firebase.UserMessageRepository
 import com.example.data.firebase.authStateFlow
 import com.example.data.firebase.signOutUser
+import com.example.data.local.LocalAccountStore
 import com.example.data.model.PendingOnboardingProfile
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.HomeFeedScreen
+import com.example.ui.screens.LocalSessionScreen
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.ChatFeedTheme
 import com.example.ui.theme.ThemePreferences
@@ -66,19 +68,41 @@ fun AppContent(
   isDarkTheme: Boolean = false,
   onToggleTheme: () -> Unit = {},
 ) {
+  val context = LocalContext.current
+  val localAccountStore = remember(context) { LocalAccountStore(context) }
+  val localAccount by localAccountStore.activeAccount.collectAsStateWithLifecycle()
   val auth = Firebase.auth
   val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
   var pendingOnboarding by remember { mutableStateOf<PendingOnboardingProfile?>(null) }
   val user = currentUser
 
-  if (user == null) {
+  if (user == null && localAccount == null) {
     AuthScreen(
+      accountStore = localAccountStore,
       onAuthSuccess = { profile ->
         pendingOnboarding = profile
-      }
+      },
+      onLocalAuthSuccess = {
+        pendingOnboarding = null
+      },
+    )
+  } else if (user == null && localAccount != null) {
+    val activeLocal = localAccount!!
+    LocalSessionScreen(
+      account = activeLocal,
+      accountStore = localAccountStore,
+      isDarkTheme = isDarkTheme,
+      onToggleTheme = onToggleTheme,
+      onGoogleSyncConnected = { profile ->
+        pendingOnboarding = profile
+        localAccountStore.signOutActiveSession()
+      },
+      onSignOut = {
+        localAccountStore.signOutActiveSession()
+      },
     )
   } else {
-    val uid = user.uid
+    val uid = user!!.uid
     key(uid) {
       AuthenticatedChatApp(
         currentUserId = uid,

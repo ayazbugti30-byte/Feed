@@ -551,42 +551,42 @@ fun ChatRoomCard(
         .clickable(onClick = onClick),
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       UserAvatar(
         name = title,
         avatarUrl = avatarUrl,
-        size = 50.dp,
+        size = 54.dp,
         showOnlineDot = isOnline && !isBanned,
         isGroup = isGroup,
         hasActiveStory = hasActiveStory,
       )
-      Spacer(modifier = Modifier.width(12.dp))
+      Spacer(modifier = Modifier.width(14.dp))
       Column(modifier = Modifier.weight(1f)) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(5.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
           )
           if (isVerified) {
-            VerifiedBlueTickBadge()
+            VerifiedBlueTickBadge(size = 19.dp)
           }
           if (isBanned) {
             BannedStatusChip()
           }
         }
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(3.dp))
         Text(
           text = if (isBanned) "Account / chat is banned" else lastMessage,
-          style = MaterialTheme.typography.bodyMedium,
+          style = MaterialTheme.typography.bodyLarge,
           color = if (isBanned) Color(0xFFB91C1C) else MutedSlate,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
@@ -599,7 +599,7 @@ fun ChatRoomCard(
       ) {
         Text(
           text = timestampLabel,
-          style = MaterialTheme.typography.labelSmall,
+          style = MaterialTheme.typography.labelMedium,
           color = MutedSlate,
         )
         if (!badgeText.isNullOrBlank()) {
@@ -607,12 +607,12 @@ fun ChatRoomCard(
             modifier =
               Modifier.clip(CircleShape)
                 .background(if (isBanned) Color(0xFFDC2626) else PrimaryBlue)
-                .padding(horizontal = 7.dp, vertical = 2.dp),
+                .padding(horizontal = 8.dp, vertical = 3.dp),
             contentAlignment = Alignment.Center,
           ) {
             Text(
               text = badgeText,
-              style = MaterialTheme.typography.labelSmall,
+              style = MaterialTheme.typography.labelMedium,
               color = Color.White,
               fontWeight = FontWeight.SemiBold,
             )

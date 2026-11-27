@@ -47,7 +47,7 @@ class ChatRepository(
   }
 
   private fun sanitizeIdSegment(raw: String): String =
-    raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(50)
+    Companion.sanitizeIdSegment(raw)
 
   suspend fun ensureUserBootstrap(firebaseUser: FirebaseUser): Result<Unit> {
     val uid = firebaseUser.uid
@@ -396,7 +396,7 @@ class ChatRepository(
   suspend fun findProfileByUsername(query: String): Result<PublicProfile?> {
     val path = "public_profiles"
     return try {
-      val uid = requireUserId()
+      requireUserId()
       val normalized = query.trim().removePrefix("@").lowercase()
       require(normalized.isNotEmpty()) { "Enter a username to search." }
       val snap =
@@ -411,9 +411,7 @@ class ChatRepository(
         )
       val matched =
         profiles.firstOrNull {
-          it.userId != uid &&
-            (it.username.equals(normalized, ignoreCase = true) ||
-              it.displayName.equals(query.trim(), ignoreCase = true))
+          it.username.equals(normalized, ignoreCase = true)
         }
       Result.success(matched)
     } catch (e: CancellationException) {
@@ -1199,6 +1197,29 @@ class ChatRepository(
     }
   }
 
+  suspend fun setTypingStatus(roomId: String, isTyping: Boolean): Result<Unit> {
+    return try {
+      val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+      if (roomId.isBlank()) return Result.success(Unit)
+      val typingValue: Any =
+        if (isTyping) FieldValue.serverTimestamp() else FieldValue.delete()
+      db.collection("chat_rooms")
+        .document(roomId)
+        .update(
+          mapOf(
+            "typingUsers.$uid" to typingValue,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
   private fun logStreamErrorIfActive(
     error: Throwable,
     operationType: OperationType,
@@ -1210,6 +1231,16 @@ class ChatRepository(
     if (firestoreError == null && error is CancellationException) return
     if (auth.currentUser?.uid == uid) {
       handleFirestoreError(firestoreError ?: error, operationType, path)
+    }
+  }
+
+  companion object {
+    fun sanitizeIdSegment(raw: String): String =
+      raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(50)
+
+    fun directRoomIdFor(userA: String, userB: String): String {
+      val sorted = listOf(userA, userB).sorted()
+      return "dm_${sanitizeIdSegment(sorted[0])}_${sanitizeIdSegment(sorted[1])}".take(120)
     }
   }
 }

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
@@ -84,8 +85,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -115,7 +118,6 @@ import com.example.data.model.ChatRoom
 import com.example.data.model.PublicProfile
 import com.example.ui.components.ChatDoodleWallpaper
 import com.example.ui.components.CloudSafeImage
-import com.example.ui.components.EmptyFeedState
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.formatChatTimestamp
 import com.example.ui.theme.PrimaryBlue
@@ -156,7 +158,10 @@ fun ChatRoomScreen(
   onSendVoiceMessage: (String, Long, String, ReplyQuote?) -> Unit = { _, _, _, _ -> },
   onUpdateMessage: (String, String) -> Unit,
   onDeleteMessage: (String) -> Unit,
-  onStartVoiceCall: (String, String, String?) -> Unit = { _, _, _ -> },
+  onMarkMessagesRead: (List<String>) -> Unit = {},
+  onTypingInputChanged: (String) -> Unit = {},
+  onClearTyping: () -> Unit = {},
+  onStartVoiceCall: (String, String, String?, Boolean) -> Unit = { _, _, _, _ -> },
   onLogCall: (String, String, String?, String) -> Unit,
   onReportRoom: () -> Unit = {},
   onNotify: (String) -> Unit,
@@ -171,6 +176,12 @@ fun ChatRoomScreen(
   val playingMessageId by voiceAudioManager.playingMessageId.collectAsStateWithLifecycle()
   val playbackProgressMs by voiceAudioManager.playbackProgressMs.collectAsStateWithLifecycle()
   val playbackDurationMs by voiceAudioManager.playbackDurationMs.collectAsStateWithLifecycle()
+
+  DisposableEffect(room.id) {
+    onDispose {
+      onClearTyping()
+    }
+  }
 
   DisposableEffect(Unit) {
     onDispose {
@@ -230,19 +241,6 @@ fun ChatRoomScreen(
       }
     }
 
-  val audioPermLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-      val peerId = room.memberUids.firstOrNull { it != currentUserId } ?: room.id
-      if (room.type == ChatRoom.TYPE_DIRECT && peerId != room.id) {
-        onStartVoiceCall(peerId, displayTitle, displayAvatarUrl)
-      } else {
-        onLogCall(peerId, displayTitle, displayAvatarUrl, CallLog.CALL_VOICE)
-      }
-      if (!granted) {
-        onNotify("Microphone permission is off; call audio may be muted.")
-      }
-    }
-
   val voiceNotePermLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       if (granted) {
@@ -255,11 +253,53 @@ fun ChatRoomScreen(
     }
 
   val messages = (messagesState as? UiState.Success)?.data.orEmpty()
+  val markedMessageIds = remember(room.id) { mutableSetOf<String>() }
+  LaunchedEffect(room.id, messages) {
+    val unreadIds =
+      messages
+        .filter {
+          it.senderId != currentUserId &&
+            currentUserId !in it.readBy &&
+            it.id !in markedMessageIds
+        }
+        .map { it.id }
+    if (unreadIds.isNotEmpty()) {
+      markedMessageIds.addAll(unreadIds)
+      onMarkMessagesRead(unreadIds)
+    }
+  }
+
   LaunchedEffect(messages.size) {
     if (messages.isNotEmpty()) {
       listState.animateScrollToItem(messages.lastIndex)
     }
   }
+
+  val hasOtherTypingEntries = room.typingUsers.any { (uid, _) -> uid != currentUserId }
+  val typingTickMs by
+    produceState(
+      initialValue = System.currentTimeMillis(),
+      key1 = room.id,
+      key2 = room.typingUsers,
+    ) {
+      value = System.currentTimeMillis()
+      while (hasOtherTypingEntries) {
+        delay(1000L)
+        value = System.currentTimeMillis()
+      }
+    }
+  val activeTypingUids =
+    remember(room.typingUsers, currentUserId, typingTickMs) {
+      room.typingUsers
+        .filter { (uid, ts) ->
+          uid != currentUserId &&
+            ts != null &&
+            (typingTickMs - ts.toDate().time) <= 10_000L
+        }
+        .keys
+        .toList()
+    }
+  val isOtherUserTyping = !isRoomBanned && activeTypingUids.isNotEmpty()
 
   // Adaptive theme colors (White theme vs Black theme) + crisp white overlay when peer Profile Banner is set
   val hasHeaderBanner = !displayBannerUrl.isNullOrBlank()
@@ -373,27 +413,54 @@ fun ChatRoomScreen(
                   )
                 }
               }
+              val typingLabel =
+                if (room.type != ChatRoom.TYPE_DIRECT && activeTypingUids.size == 1) {
+                  val typerName =
+                    profilesById[activeTypingUids.first()]?.displayName?.takeIf { it.isNotBlank() }
+                  if (typerName != null) "$typerName is typing..." else "typing..."
+                } else if (room.type != ChatRoom.TYPE_DIRECT && activeTypingUids.size > 1) {
+                  "${activeTypingUids.size} people typing..."
+                } else {
+                  "typing..."
+                }
               Text(
                 text =
                   when {
                     isRoomBanned -> "This account/chat is banned"
+                    isOtherUserTyping -> typingLabel
                     isNetworkOnline -> "online"
                     else -> "Offline • Queued for sync"
                   },
                 style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (isOtherUserTyping) FontWeight.SemiBold else FontWeight.Normal,
                 color =
                   when {
                     isRoomBanned -> Color(0xFFFCA5A5)
+                    isOtherUserTyping -> if (hasHeaderBanner) Color(0xFF6EE7B7) else WhatsAppAccentGreen
                     isNetworkOnline -> headerSubColor
                     else -> Color(0xFFFCD34D)
                   },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier =
+                  Modifier.testTag(
+                    if (isOtherUserTyping) "room_header_typing_indicator" else "room_header_status_text"
+                  ),
               )
             }
 
           IconButton(
             onClick = {
+              if (isRoomBanned) {
+                onNotify("This account/chat is banned")
+                return@IconButton
+              }
               val peerId = room.memberUids.firstOrNull { it != currentUserId } ?: room.id
-              onLogCall(peerId, displayTitle, displayAvatarUrl, CallLog.CALL_VIDEO)
+              if (peerId != room.id && peerId != currentUserId) {
+                onStartVoiceCall(peerId, displayTitle, displayAvatarUrl, true)
+              } else {
+                onLogCall(peerId, displayTitle, displayAvatarUrl, CallLog.CALL_VIDEO)
+              }
             },
             modifier = Modifier.testTag("room_video_call_button"),
           ) {
@@ -410,18 +477,11 @@ fun ChatRoomScreen(
                 onNotify("This account/chat is banned")
                 return@IconButton
               }
-              val hasAudio =
-                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                  PackageManager.PERMISSION_GRANTED
-              if (hasAudio) {
-                val peerId = room.memberUids.firstOrNull { it != currentUserId } ?: room.id
-                if (room.type == ChatRoom.TYPE_DIRECT && peerId != room.id) {
-                  onStartVoiceCall(peerId, displayTitle, displayAvatarUrl)
-                } else {
-                  onLogCall(peerId, displayTitle, displayAvatarUrl, CallLog.CALL_VOICE)
-                }
+              val peerId = room.memberUids.firstOrNull { it != currentUserId } ?: room.id
+              if (peerId != room.id && peerId != currentUserId) {
+                onStartVoiceCall(peerId, displayTitle, displayAvatarUrl, false)
               } else {
-                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                onLogCall(peerId, displayTitle, displayAvatarUrl, CallLog.CALL_VOICE)
               }
             },
             modifier = Modifier.testTag("room_voice_call_button"),
@@ -510,11 +570,34 @@ fun ChatRoomScreen(
             }
             is UiState.Success -> {
               if (messages.isEmpty()) {
-                EmptyFeedState(
-                  title = "Start the conversation",
-                  subtitle = "Say hello to $displayTitle in real time! Long press any message to reply or delete.",
-                  modifier = Modifier.align(Alignment.Center),
-                )
+                Box(
+                  modifier = Modifier.fillMaxSize().padding(24.dp),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color =
+                      if (isDarkTheme) Color(0xFF1F2C34).copy(alpha = 0.88f)
+                      else Color.White.copy(alpha = 0.90f),
+                    border =
+                      BorderStroke(
+                        1.dp,
+                        if (isDarkTheme) Color(0xFF2A3942) else Color(0xFFE2E8F0),
+                      ),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.testTag("empty_chat_name_display"),
+                  ) {
+                    Text(
+                      text = displayTitle,
+                      style = MaterialTheme.typography.titleMedium,
+                      fontWeight = FontWeight.SemiBold,
+                      color = if (isDarkTheme) Color(0xFFE9EDEF) else Color(0xFF111B21),
+                      maxLines = 2,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                  }
+                }
               } else {
                 LazyColumn(
                   state = listState,
@@ -608,6 +691,7 @@ fun ChatRoomScreen(
                                 if (isPlayingThis) VoiceAudioManager.formatDuration(playbackProgressMs)
                                 else VoiceAudioManager.formatDuration(msg.audioDurationMs)
 
+                              val isReadByRecipient = msg.readBy.any { it != currentUserId }
                               VoiceMessageBubbleContent(
                                 msgId = msg.id,
                                 senderName = msg.senderName.ifBlank { displayTitle },
@@ -617,6 +701,7 @@ fun ChatRoomScreen(
                                 durationLabel = timeLabel,
                                 timestampLabel = formatChatTimestamp(msg.createdAt),
                                 isMine = isMine,
+                                isReadByRecipient = isReadByRecipient,
                                 isDarkTheme = isDarkTheme,
                                 onTogglePlay = {
                                   voiceAudioManager.togglePlayback(msg.id, msg.audioBase64).onFailure { err ->
@@ -675,11 +760,14 @@ fun ChatRoomScreen(
                                 fontSize = 10.sp,
                               )
                               if (isMine) {
+                                val isReadByRecipient = msg.readBy.any { it != currentUserId }
                                 Icon(
-                                  imageVector = Icons.Filled.DoneAll,
-                                  contentDescription = "Delivered",
-                                  tint = WhatsAppTickBlue,
-                                  modifier = Modifier.size(14.dp),
+                                  imageVector =
+                                    if (isReadByRecipient) Icons.Filled.DoneAll else Icons.Filled.Done,
+                                  contentDescription = if (isReadByRecipient) "Read" else "Sent",
+                                  tint = if (isReadByRecipient) WhatsAppTickBlue else bubbleMetaColor,
+                                  modifier =
+                                    Modifier.size(14.dp).testTag("message_read_status_${msg.id}"),
                                 )
                               }
                             }
@@ -722,7 +810,11 @@ fun ChatRoomScreen(
                   fontSize = 22.sp,
                   modifier =
                     Modifier.clip(CircleShape)
-                      .clickable { messageInput += emoji }
+                      .clickable {
+                        val updated = messageInput + emoji
+                        messageInput = updated
+                        onTypingInputChanged(updated)
+                      }
                       .padding(4.dp),
                 )
               }
@@ -928,7 +1020,10 @@ fun ChatRoomScreen(
                   }
                   BasicTextField(
                     value = messageInput,
-                    onValueChange = { messageInput = it },
+                    onValueChange = { next ->
+                      messageInput = next
+                      onTypingInputChanged(next)
+                    },
                     textStyle =
                       MaterialTheme.typography.bodyLarge.copy(color = composerTextColor),
                     cursorBrush = SolidColor(WhatsAppAccentGreen),
@@ -940,6 +1035,7 @@ fun ChatRoomScreen(
                           val trimmed = messageInput.trim()
                           if (trimmed.isNotEmpty()) {
                             onSendMessage(trimmed, ChatMessage.TYPE_TEXT, currentReplyQuote())
+                            onClearTyping()
                             messageInput = ""
                             replyingToMessage = null
                             showEmojiTray = false
@@ -1036,6 +1132,7 @@ fun ChatRoomScreen(
                     val trimmed = messageInput.trim()
                     if (trimmed.isNotEmpty()) {
                       onSendMessage(trimmed, ChatMessage.TYPE_TEXT, currentReplyQuote())
+                      onClearTyping()
                       messageInput = ""
                       replyingToMessage = null
                       showEmojiTray = false
@@ -1329,6 +1426,7 @@ private fun VoiceMessageBubbleContent(
   durationLabel: String,
   timestampLabel: String,
   isMine: Boolean,
+  isReadByRecipient: Boolean,
   isDarkTheme: Boolean,
   onTogglePlay: () -> Unit,
 ) {
@@ -1451,10 +1549,10 @@ private fun VoiceMessageBubbleContent(
           )
           if (isMine) {
             Icon(
-              imageVector = Icons.Filled.DoneAll,
-              contentDescription = "Played/Delivered",
-              tint = WhatsAppTickBlue,
-              modifier = Modifier.size(14.dp),
+              imageVector = if (isReadByRecipient) Icons.Filled.DoneAll else Icons.Filled.Done,
+              contentDescription = if (isReadByRecipient) "Read" else "Sent",
+              tint = if (isReadByRecipient) WhatsAppTickBlue else metaColor,
+              modifier = Modifier.size(14.dp).testTag("message_read_status_$msgId"),
             )
           }
         }

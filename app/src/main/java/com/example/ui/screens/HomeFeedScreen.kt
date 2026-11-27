@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -54,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,8 +80,6 @@ import com.example.ui.components.ChatFeedBottomBar
 import com.example.ui.components.ChatFeedBrandTitle
 import com.example.ui.components.ChatRoomCard
 import com.example.ui.components.EmptyFeedState
-import com.example.ui.components.FilterTabsRow
-import com.example.ui.components.StoriesStrip
 import com.example.ui.components.formatChatTimestamp
 import com.example.ui.theme.DeepPlum
 import com.example.ui.theme.InputFill
@@ -98,6 +96,7 @@ import com.example.ui.viewmodel.FeedFilterTab
 import com.example.ui.viewmodel.UiState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.delay
 
 private data class ReportTarget(
   val userId: String,
@@ -137,6 +136,20 @@ fun HomeFeedScreen(
   val isAppUnlockedThisSession by viewModel.isAppUnlockedThisSession.collectAsStateWithLifecycle()
   val isAdminAlertsChatOpen by viewModel.isAdminAlertsChatOpen.collectAsStateWithLifecycle()
   val activeVoiceCall by viewModel.activeVoiceCall.collectAsStateWithLifecycle()
+  val callStartWithVideo by viewModel.callStartWithVideo.collectAsStateWithLifecycle()
+  val usernamePopupError by viewModel.usernamePopupError.collectAsStateWithLifecycle()
+
+  var callConnectedElapsedMs by remember(activeVoiceCall?.id) { mutableLongStateOf(0L) }
+  LaunchedEffect(activeVoiceCall?.id, activeVoiceCall?.status) {
+    if (activeVoiceCall?.status == VoiceCallSession.STATUS_CONNECTED) {
+      while (true) {
+        delay(1000L)
+        callConnectedElapsedMs += 1000L
+      }
+    } else {
+      callConnectedElapsedMs = 0L
+    }
+  }
 
   LaunchedEffect(activeRoom?.id) {
     chatViewModel.bindToRoom(activeRoom)
@@ -243,6 +256,8 @@ fun HomeFeedScreen(
             session = callSession,
             currentUserId = viewModel.currentUserId,
             isDarkTheme = isDarkTheme,
+            initialVideoEnabled = callStartWithVideo,
+            connectedElapsedMs = callConnectedElapsedMs,
             availablePeers = profilesList,
             onAccept = { viewModel.acceptVoiceCall(it) },
             onDecline = { viewModel.declineVoiceCall(it) },
@@ -261,31 +276,32 @@ fun HomeFeedScreen(
 
   val currentRoom = activeRoom
   if (currentRoom != null) {
+    val liveRoom = chatRoomsList.firstOrNull { it.id == currentRoom.id } ?: currentRoom
     val (resolvedTitle, resolvedAvatar) =
-      resolveRoomDisplay(currentRoom, viewModel.currentUserId, profilesById)
+      resolveRoomDisplay(liveRoom, viewModel.currentUserId, profilesById)
     val otherUid =
-      if (currentRoom.type == ChatRoom.TYPE_DIRECT) {
-        currentRoom.memberUids.firstOrNull { it != viewModel.currentUserId }
+      if (liveRoom.type == ChatRoom.TYPE_DIRECT) {
+        liveRoom.memberUids.firstOrNull { it != viewModel.currentUserId }
       } else {
-        currentRoom.createdBy.takeIf { it != viewModel.currentUserId }
-          ?: currentRoom.memberUids.firstOrNull { it != viewModel.currentUserId }
+        liveRoom.createdBy.takeIf { it != viewModel.currentUserId }
+          ?: liveRoom.memberUids.firstOrNull { it != viewModel.currentUserId }
       }
     val peerProfile = otherUid?.let { profilesById[it] }
     val isPeerVerified =
-      currentRoom.type == ChatRoom.TYPE_DIRECT &&
+      liveRoom.type == ChatRoom.TYPE_DIRECT &&
         peerProfile != null &&
         AdminConfig.hasExclusiveBlueTick(
           verified = peerProfile.verified,
           username = peerProfile.username,
         )
-    val isRoomBanned = viewModel.isRoomOrPeerBanned(currentRoom)
+    val isRoomBanned = viewModel.isRoomOrPeerBanned(liveRoom)
     val canReport = otherUid != null && otherUid != viewModel.currentUserId
 
     val mySenderName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: fallbackName
     val mySenderAvatar = myProfile?.avatarUrl ?: Firebase.auth.currentUser?.photoUrl?.toString()
     Box(modifier = modifier.fillMaxSize()) {
       ChatRoomScreen(
-        room = currentRoom,
+        room = liveRoom,
         displayTitle = resolvedTitle,
         displayAvatarUrl = resolvedAvatar,
         displayBannerUrl = peerProfile?.bannerUrl,
@@ -306,16 +322,17 @@ fun HomeFeedScreen(
         },
         onBack = { viewModel.closeRoom() },
         onSendMessage = { text, type, replyQuote ->
-          if (viewModel.isRoomOrPeerBanned(currentRoom)) {
+          viewModel.clearTypingStatus(liveRoom.id)
+          if (viewModel.isRoomOrPeerBanned(liveRoom)) {
             viewModel.showFeedback("This account/chat is banned")
           } else {
             chatViewModel.sendMessage(
-              collectionPath = "chat_rooms/${currentRoom.id}/messages",
+              collectionPath = "chat_rooms/${liveRoom.id}/messages",
               text = text,
               senderName = mySenderName,
               senderAvatarUrl = mySenderAvatar,
-              roomVisibility = currentRoom.visibility,
-              memberUids = currentRoom.memberUids,
+              roomVisibility = liveRoom.visibility,
+              memberUids = liveRoom.memberUids,
               messageType = type,
               replyToMessageId = replyQuote?.messageId,
               replyToSenderName = replyQuote?.senderName,
@@ -325,16 +342,17 @@ fun HomeFeedScreen(
           }
         },
         onSendVoiceMessage = { audioBase64, durationMs, text, replyQuote ->
-          if (viewModel.isRoomOrPeerBanned(currentRoom)) {
+          viewModel.clearTypingStatus(liveRoom.id)
+          if (viewModel.isRoomOrPeerBanned(liveRoom)) {
             viewModel.showFeedback("This account/chat is banned")
           } else {
             chatViewModel.sendMessage(
-              collectionPath = "chat_rooms/${currentRoom.id}/messages",
+              collectionPath = "chat_rooms/${liveRoom.id}/messages",
               text = text,
               senderName = mySenderName,
               senderAvatarUrl = mySenderAvatar,
-              roomVisibility = currentRoom.visibility,
-              memberUids = currentRoom.memberUids,
+              roomVisibility = liveRoom.visibility,
+              memberUids = liveRoom.memberUids,
               messageType = ChatMessage.TYPE_VOICE,
               audioBase64 = audioBase64,
               audioDurationMs = durationMs,
@@ -347,8 +365,11 @@ fun HomeFeedScreen(
         },
         onUpdateMessage = { msgId, newText -> chatViewModel.updateMessage(msgId, newText) },
         onDeleteMessage = { msgId -> chatViewModel.deleteMessage(msgId) },
-        onStartVoiceCall = { peerId, peerName, peerAvatar ->
-          viewModel.startVoiceCall(peerId, peerName, peerAvatar, currentRoom.id)
+        onMarkMessagesRead = { messageIds -> chatViewModel.markMessagesAsRead(messageIds) },
+        onTypingInputChanged = { input -> viewModel.onMessageInputChanged(liveRoom.id, input) },
+        onClearTyping = { viewModel.clearTypingStatus(liveRoom.id) },
+        onStartVoiceCall = { peerId, peerName, peerAvatar, startWithVideo ->
+          viewModel.startVoiceCall(peerId, peerName, peerAvatar, liveRoom.id, startWithVideo)
         },
         onLogCall = { peerId, peerName, peerAvatar, callType ->
           viewModel.logCall(peerId, peerName, peerAvatar, callType)
@@ -360,7 +381,7 @@ fun HomeFeedScreen(
                 userId = otherUid,
                 displayName = peerProfile?.displayName ?: resolvedTitle,
                 username = peerProfile?.username,
-                roomId = currentRoom.id,
+                roomId = liveRoom.id,
               )
           }
         },
@@ -382,6 +403,8 @@ fun HomeFeedScreen(
             session = callSession,
             currentUserId = viewModel.currentUserId,
             isDarkTheme = isDarkTheme,
+            initialVideoEnabled = callStartWithVideo,
+            connectedElapsedMs = callConnectedElapsedMs,
             availablePeers = profilesList,
             onAccept = { viewModel.acceptVoiceCall(it) },
             onDecline = { viewModel.declineVoiceCall(it) },
@@ -535,16 +558,6 @@ fun HomeFeedScreen(
                   }
                 }
                 IconButton(
-                  onClick = { viewModel.selectBottomNav(BottomNavDestination.SETTINGS) },
-                  modifier = Modifier.testTag("top_shield_settings_button"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Filled.Shield,
-                    contentDescription = stringResource(R.string.nav_settings),
-                    tint = Color.White,
-                  )
-                }
-                IconButton(
                   onClick = { viewModel.selectBottomNav(BottomNavDestination.PEOPLE) },
                   modifier = Modifier.testTag("top_people_button"),
                 ) {
@@ -679,13 +692,6 @@ fun HomeFeedScreen(
               )
             }
           }
-
-          if (bottomNav == BottomNavDestination.HOME) {
-            FilterTabsRow(
-              selectedTab = selectedTab,
-              onSelectTab = { viewModel.selectFilterTab(it) },
-            )
-          }
         }
         }
 
@@ -754,6 +760,16 @@ fun HomeFeedScreen(
                         peerName = peer.displayName,
                         peerAvatarUrl = peer.avatarUrl,
                         roomId = "call_${peer.userId}",
+                        startWithVideo = false,
+                      )
+                    },
+                    onStartVideoCall = { peer ->
+                      viewModel.startVoiceCall(
+                        peerId = peer.userId,
+                        peerName = peer.displayName,
+                        peerAvatarUrl = peer.avatarUrl,
+                        roomId = "call_${peer.userId}",
+                        startWithVideo = true,
                       )
                     },
                     onLogCall = { peer, callType ->
@@ -869,13 +885,19 @@ fun HomeFeedScreen(
 
   if (showUsernamePopup) {
     GlassUsernamePopup(
-      isBusy = isActionBusy,
-      onDismiss = { showUsernamePopup = false },
-      onAddUsername = { username, note ->
+      errorMessage = usernamePopupError,
+      onClearError = { viewModel.clearUsernamePopupError() },
+      onDismiss = {
+        viewModel.clearUsernamePopupError()
+        showUsernamePopup = false
+      },
+      onAddUsername = { username ->
         viewModel.addUserByUsername(
           username = username,
-          note = note,
-          onSuccessClose = { showUsernamePopup = false },
+          onSuccessClose = {
+            viewModel.clearUsernamePopupError()
+            showUsernamePopup = false
+          },
         )
       },
     )
@@ -951,6 +973,8 @@ fun HomeFeedScreen(
         session = callSession,
         currentUserId = viewModel.currentUserId,
         isDarkTheme = isDarkTheme,
+        initialVideoEnabled = callStartWithVideo,
+        connectedElapsedMs = callConnectedElapsedMs,
         availablePeers = profilesList,
         onAccept = { viewModel.acceptVoiceCall(it) },
         onDecline = { viewModel.declineVoiceCall(it) },
@@ -993,14 +1017,6 @@ private fun RoomsFeedContent(
   onStoryClick: (StatusUpdate) -> Unit,
 ) {
   Column(modifier = Modifier.fillMaxSize()) {
-    if (selectedTab == FeedFilterTab.CHATS) {
-      StoriesStrip(
-        stories = stories,
-        onAddStoryClick = onAddStoryClick,
-        onStoryClick = onStoryClick,
-      )
-    }
-
     when (roomsState) {
       is UiState.Loading -> CenteredProgress(Modifier.weight(1f))
       is UiState.Error -> CenteredError(roomsState.message, Modifier.weight(1f))

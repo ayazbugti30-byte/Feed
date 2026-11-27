@@ -166,6 +166,7 @@ class MessageRepository(
             "replyToText" to cleanReplyText,
             "replyToMessageType" to cleanReplyType,
             "edited" to false,
+            "readBy" to listOf(uid),
             "roomVisibility" to roomVisibility,
             "memberUids" to safeMembers,
             "createdAt" to FieldValue.serverTimestamp(),
@@ -226,6 +227,37 @@ class MessageRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun markMessagesAsRead(
+    collectionPath: String,
+    messageIds: List<String>,
+  ): Result<Unit> {
+    return try {
+      val uid = requireUserId()
+      extractRoomId(collectionPath)
+      val distinctIds = messageIds.distinct().take(50)
+      if (distinctIds.isEmpty()) return Result.success(Unit)
+      val collectionRef = db.collection(collectionPath)
+      distinctIds.forEach { msgId ->
+        runCatching {
+          collectionRef
+            .document(msgId)
+            .update(
+              mapOf(
+                "readBy" to FieldValue.arrayUnion(uid),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            )
+            .await()
+        }
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
       Result.failure(e)
     }
   }

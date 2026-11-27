@@ -75,6 +75,7 @@ class UserMessageRepository(
             "text" to cleanText,
             "messageType" to messageType,
             "edited" to false,
+            "readBy" to listOf(uid),
             "roomVisibility" to room.visibility,
             "memberUids" to safeMembers,
             "createdAt" to FieldValue.serverTimestamp(),

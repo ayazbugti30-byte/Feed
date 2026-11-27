@@ -189,6 +189,14 @@ class ChatViewModel(
     }
   }
 
+  fun markMessagesAsRead(messageIds: List<String>) {
+    val active = _target.value ?: return
+    if (messageIds.isEmpty()) return
+    viewModelScope.launch {
+      messageRepository.markMessagesAsRead(active.collectionPath, messageIds)
+    }
+  }
+
   fun clearFeedback() {
     _feedbackMessage.value = null
   }

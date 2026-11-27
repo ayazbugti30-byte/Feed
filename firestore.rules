@@ -85,6 +85,7 @@ service cloud.firestore {
              (data.type != 'DIRECT' || (data.visibility == 'PRIVATE' && data.memberUids.size() == 2)) &&
              (data.type != 'GLOBAL' || data.visibility == 'PUBLIC') &&
              (!('addedHandles' in data) || (data.addedHandles is map && data.addedHandles.size() <= 50)) &&
+             (!('typingUsers' in data) || (data.typingUsers is map && data.typingUsers.size() <= 50)) &&
              (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 500)) &&
              (!('lastMessageSenderName' in data) || (data.lastMessageSenderName is string && data.lastMessageSenderName.size() <= 60)) &&
              (!('lastMessageAt' in data) || (data.lastMessageAt is timestamp && data.lastMessageAt <= request.time)) &&
@@ -106,6 +107,7 @@ service cloud.firestore {
              (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 300)) &&
              (!('replyToMessageType' in data) || data.replyToMessageType in ['TEXT', 'PHOTO_NOTE', 'VOICE']) &&
              data.edited is bool &&
+             (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 50)) &&
              data.roomVisibility in ['PUBLIC', 'PRIVATE'] &&
              data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 50 &&
              data.memberUids[0] is string &&
@@ -238,7 +240,7 @@ service cloud.firestore {
                        incoming().createdBy == request.auth.uid &&
                        request.auth.uid in incoming().memberUids &&
                        incoming().keys().hasAll(['type', 'title', 'createdBy', 'memberUids', 'visibility', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['type', 'title', 'avatarUrl', 'createdBy', 'memberUids', 'visibility', 'addedHandles', 'lastMessageText', 'lastMessageSenderName', 'lastMessageAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['type', 'title', 'avatarUrl', 'createdBy', 'memberUids', 'visibility', 'addedHandles', 'typingUsers', 'lastMessageText', 'lastMessageSenderName', 'lastMessageAt', 'createdAt', 'updatedAt']) &&
                        isValidChatRoom(incoming());
       allow update: if isSignedIn() &&
                        isValidId(roomId) &&
@@ -248,6 +250,17 @@ service cloud.firestore {
                        incoming().type == existing().type &&
                        incoming().visibility == existing().visibility &&
                        (
+                         (isNotBannedUser() &&
+                          (existing().visibility == 'PUBLIC' || request.auth.uid in existing().memberUids) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['typingUsers', 'updatedAt']) &&
+                          (
+                            !('typingUsers' in incoming()) ||
+                            (incoming().typingUsers is map &&
+                             incoming().typingUsers.diff(existing().get('typingUsers', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+                             (!(request.auth.uid in incoming().typingUsers) ||
+                              (incoming().typingUsers[request.auth.uid] is timestamp &&
+                               incoming().typingUsers[request.auth.uid] <= request.time)))
+                          )) ||
                          ((existing().visibility == 'PUBLIC' || request.auth.uid in existing().memberUids) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderName', 'lastMessageAt', 'addedHandles', 'updatedAt'])) ||
                          (existing().type == 'DIRECT' &&
@@ -287,7 +300,8 @@ service cloud.firestore {
                          incoming().senderId == request.auth.uid &&
                          incoming().edited == false &&
                          incoming().keys().hasAll(['roomId', 'senderId', 'senderName', 'text', 'messageType', 'edited', 'roomVisibility', 'memberUids', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['roomId', 'senderId', 'senderName', 'senderAvatarUrl', 'text', 'messageType', 'audioBase64', 'audioDurationMs', 'replyToMessageId', 'replyToSenderName', 'replyToText', 'replyToMessageType', 'edited', 'roomVisibility', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['roomId', 'senderId', 'senderName', 'senderAvatarUrl', 'text', 'messageType', 'audioBase64', 'audioDurationMs', 'replyToMessageId', 'replyToSenderName', 'replyToText', 'replyToMessageType', 'edited', 'readBy', 'roomVisibility', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         (!('readBy' in incoming()) || incoming().readBy == [request.auth.uid]) &&
                          exists(/databases/$(database)/documents/chat_rooms/$(roomId)) &&
                          (get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.visibility == 'PUBLIC' ||
                           request.auth.uid in get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.memberUids) &&
@@ -298,15 +312,31 @@ service cloud.firestore {
                          isValidId(roomId) &&
                          isValidId(messageId) &&
                          isValidChatMessage(incoming()) &&
-                         existing().senderId == request.auth.uid &&
                          incoming().roomId == existing().roomId &&
                          incoming().senderId == existing().senderId &&
                          incoming().messageType == existing().messageType &&
                          incoming().roomVisibility == existing().roomVisibility &&
                          incoming().memberUids == existing().memberUids &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().edited == true &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'updatedAt']);
+                         (
+                           (
+                             existing().senderId == request.auth.uid &&
+                             incoming().edited == true &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'updatedAt'])
+                           ) ||
+                           (
+                             (existing().roomVisibility == 'PUBLIC' || request.auth.uid in existing().memberUids) &&
+                             existing().senderId != request.auth.uid &&
+                             incoming().edited == existing().edited &&
+                             incoming().text == existing().text &&
+                             incoming().readBy is list &&
+                             request.auth.uid in incoming().readBy &&
+                             !(request.auth.uid in existing().get('readBy', [])) &&
+                             incoming().readBy.size() == existing().get('readBy', []).size() + 1 &&
+                             incoming().readBy.hasAll(existing().get('readBy', [])) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'updatedAt'])
+                           )
+                         );
         allow delete: if isSignedIn() &&
                          isValidId(roomId) &&
                          isValidId(messageId) &&

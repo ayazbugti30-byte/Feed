@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
@@ -454,6 +455,7 @@ fun CallsHistoryView(
   profilesState: UiState<List<PublicProfile>>,
   currentUserId: String,
   onStartVoiceCall: (PublicProfile) -> Unit = {},
+  onStartVideoCall: (PublicProfile) -> Unit = {},
   onLogCall: (PublicProfile, String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -516,7 +518,7 @@ fun CallsHistoryView(
                       tint = PrimaryBlue,
                     )
                   }
-                  IconButton(onClick = { onLogCall(peer, CallLog.CALL_VIDEO) }) {
+                  IconButton(onClick = { onStartVideoCall(peer) }) {
                     Icon(
                       imageVector = Icons.Filled.Videocam,
                       contentDescription = "Video call ${peer.displayName}",
@@ -682,12 +684,12 @@ fun NewGroupDialog(
 
 @Composable
 fun GlassUsernamePopup(
-  isBusy: Boolean,
+  errorMessage: String?,
+  onClearError: () -> Unit,
   onDismiss: () -> Unit,
-  onAddUsername: (String, String?) -> Unit,
+  onAddUsername: (String) -> Unit,
 ) {
   var username by remember { mutableStateOf("") }
-  var initialNote by remember { mutableStateOf("") }
 
   Dialog(
     onDismissRequest = onDismiss,
@@ -764,9 +766,13 @@ fun GlassUsernamePopup(
 
           OutlinedTextField(
             value = username,
-            onValueChange = { username = it.take(30) },
+            onValueChange = {
+              username = it.take(30)
+              if (!errorMessage.isNullOrBlank()) onClearError()
+            },
             label = { Text("Username (e.g. alex_chat)") },
             prefix = { Text("@", color = PrimaryBlue, fontWeight = FontWeight.Bold) },
+            isError = !errorMessage.isNullOrBlank(),
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
             colors =
@@ -775,26 +781,39 @@ fun GlassUsernamePopup(
                 unfocusedContainerColor = InputFill,
                 focusedBorderColor = PrimaryBlue,
                 unfocusedBorderColor = PaleBlueBorder,
+                errorBorderColor = Color(0xFFDC2626),
+                errorContainerColor = Color(0xFFFEF2F2),
               ),
             modifier = Modifier.fillMaxWidth().testTag("add_username_input"),
           )
 
-          OutlinedTextField(
-            value = initialNote,
-            onValueChange = { initialNote = it.take(240) },
-            label = { Text("First message note (optional)") },
-            placeholder = { Text("Hey! Let's connect on Chat Feed") },
-            maxLines = 2,
-            shape = RoundedCornerShape(16.dp),
-            colors =
-              OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = InputFill,
-                unfocusedContainerColor = InputFill,
-                focusedBorderColor = PrimaryBlue,
-                unfocusedBorderColor = PaleBlueBorder,
-              ),
-            modifier = Modifier.fillMaxWidth().testTag("add_username_note_input"),
-          )
+          if (!errorMessage.isNullOrBlank()) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = Color(0xFFFEF2F2),
+              border = BorderStroke(1.dp, Color(0xFFFECACA)),
+              modifier = Modifier.fillMaxWidth().testTag("username_error_message"),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.ErrorOutline,
+                  contentDescription = null,
+                  tint = Color(0xFFDC2626),
+                  modifier = Modifier.size(18.dp),
+                )
+                Text(
+                  text = errorMessage,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = Color(0xFFB91C1C),
+                  fontWeight = FontWeight.Medium,
+                )
+              }
+            }
+          }
 
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -811,23 +830,15 @@ fun GlassUsernamePopup(
             Button(
               onClick = {
                 if (username.isNotBlank()) {
-                  onAddUsername(username.trim(), initialNote.trim().takeIf { it.isNotEmpty() })
+                  onAddUsername(username.trim())
                 }
               },
-              enabled = username.isNotBlank() && !isBusy,
+              enabled = username.isNotBlank(),
               shape = RoundedCornerShape(18.dp),
               colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
               modifier = Modifier.weight(1.2f).height(48.dp).testTag("confirm_add_username_button"),
             ) {
-              if (isBusy) {
-                CircularProgressIndicator(
-                  color = Color.White,
-                  strokeWidth = 2.dp,
-                  modifier = Modifier.size(18.dp),
-                )
-              } else {
-                Text("Start Chat")
-              }
+              Text("Start Chat")
             }
           }
         }

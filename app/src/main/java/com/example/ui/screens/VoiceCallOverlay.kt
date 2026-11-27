@@ -84,6 +84,8 @@ fun VoiceCallOverlay(
   session: VoiceCallSession,
   currentUserId: String,
   isDarkTheme: Boolean = false,
+  initialVideoEnabled: Boolean = false,
+  connectedElapsedMs: Long = 0L,
   availablePeers: List<PublicProfile> = emptyList(),
   onAccept: (String) -> Unit,
   onDecline: (String) -> Unit,
@@ -106,32 +108,55 @@ fun VoiceCallOverlay(
   val peerName = if (isCaller) session.calleeName else session.callerName
   val peerAvatar = if (isCaller) session.calleeAvatarUrl else session.callerAvatarUrl
 
-  var connectedElapsedMs by remember(session.id) { mutableLongStateOf(0L) }
-  var isVideoEnabled by remember(session.id) { mutableStateOf(false) }
+  var isVideoEnabled by remember(session.id) { mutableStateOf(initialVideoEnabled) }
   var showAddParticipantDialog by remember { mutableStateOf(false) }
   var showMoreMenu by remember { mutableStateOf(false) }
   var showEncryptionInfo by remember { mutableStateOf(false) }
   var invitedParticipantNames by remember(session.id) { mutableStateOf<List<String>>(emptyList()) }
+
+  val audioPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (!granted) {
+        onNotify("Microphone permission is off; tap Mute or enable mic in settings.")
+      }
+    }
 
   val cameraPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       if (granted) {
         isVideoEnabled = true
       } else {
+        isVideoEnabled = false
         onNotify("Camera permission is needed to switch to video.")
       }
     }
 
+  LaunchedEffect(session.id) {
+    val hasAudio =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+    if (!hasAudio) {
+      audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+    if (initialVideoEnabled) {
+      val hasCamera =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+          PackageManager.PERMISSION_GRANTED
+      if (!hasCamera) {
+        isVideoEnabled = false
+        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+      }
+    }
+  }
+
   LaunchedEffect(session.id, session.status) {
     if (session.status == VoiceCallSession.STATUS_RINGING) {
-      voiceAudio.playCallTone(ringing = true)
+      while (true) {
+        voiceAudio.playCallTone(ringing = true)
+        delay(2600L)
+      }
     } else if (session.status == VoiceCallSession.STATUS_CONNECTED) {
       voiceAudio.playCallTone(ringing = false)
-      connectedElapsedMs = 0L
-      while (true) {
-        delay(1000L)
-        connectedElapsedMs += 1000L
-      }
     } else {
       voiceAudio.stopCallTone()
     }
@@ -241,13 +266,14 @@ fun VoiceCallOverlay(
           Text(
             text =
               when {
-                isIncomingRinging -> "Incoming voice call"
+                isIncomingRinging -> "Incoming call..."
                 isConnected -> VoiceAudioManager.formatDuration(connectedElapsedMs)
-                else -> "Calling..."
+                else -> "Ringing..."
               },
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.SemiBold,
             color = if (isConnected) Color(0xFF00A884) else overlayTextSecondary,
+            modifier = Modifier.testTag("voice_call_status_text"),
           )
         }
 

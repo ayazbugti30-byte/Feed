@@ -20,12 +20,15 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -85,6 +88,21 @@ class ChatFeedViewModel(
 
   private val _isAdminAlertsChatOpen = MutableStateFlow(false)
   val isAdminAlertsChatOpen: StateFlow<Boolean> = _isAdminAlertsChatOpen.asStateFlow()
+
+  private val _usernamePopupError = MutableStateFlow<String?>(null)
+  val usernamePopupError: StateFlow<String?> = _usernamePopupError.asStateFlow()
+
+  private val _pendingOutgoingCall = MutableStateFlow<VoiceCallSession?>(null)
+  private val _callStartWithVideo = MutableStateFlow(false)
+  val callStartWithVideo: StateFlow<Boolean> = _callStartWithVideo.asStateFlow()
+
+  private var typingClearJob: Job? = null
+  private var activeTypingRoomId: String? = null
+  private var lastTypingHeartbeatMs: Long = 0L
+
+  fun clearUsernamePopupError() {
+    _usernamePopupError.value = null
+  }
 
   init {
     Firebase.auth.currentUser?.let { user ->
@@ -204,12 +222,13 @@ class ChatFeedViewModel(
       .toUiState("Failed to sync voice calls")
 
   val activeVoiceCall: StateFlow<VoiceCallSession?> =
-    voiceCalls
-      .map { state ->
-        (state as? UiState.Success)?.data?.firstOrNull {
-          it.status == VoiceCallSession.STATUS_RINGING ||
-            it.status == VoiceCallSession.STATUS_CONNECTED
-        }
+    combine(voiceCalls, _pendingOutgoingCall) { state, pending ->
+        val live =
+          (state as? UiState.Success)?.data?.firstOrNull {
+            it.status == VoiceCallSession.STATUS_RINGING ||
+              it.status == VoiceCallSession.STATUS_CONNECTED
+          }
+        live ?: pending
       }
       .stateIn(
         scope = viewModelScope,
@@ -285,7 +304,39 @@ class ChatFeedViewModel(
   }
 
   fun closeRoom() {
+    clearTypingStatus(_activeRoom.value?.id)
     _activeRoom.value = null
+  }
+
+  fun onMessageInputChanged(roomId: String, input: String) {
+    if (roomId.isBlank()) return
+    if (input.isNotBlank()) {
+      val now = System.currentTimeMillis()
+      if (activeTypingRoomId != roomId || now - lastTypingHeartbeatMs >= 3000L) {
+        activeTypingRoomId = roomId
+        lastTypingHeartbeatMs = now
+        viewModelScope.launch { repository.setTypingStatus(roomId, true) }
+      }
+      typingClearJob?.cancel()
+      typingClearJob =
+        viewModelScope.launch {
+          delay(3500L)
+          clearTypingStatus(roomId)
+        }
+    } else {
+      clearTypingStatus(roomId)
+    }
+  }
+
+  fun clearTypingStatus(roomId: String? = activeTypingRoomId) {
+    typingClearJob?.cancel()
+    typingClearJob = null
+    val targetRoomId = roomId ?: return
+    if (activeTypingRoomId == targetRoomId) {
+      activeTypingRoomId = null
+      lastTypingHeartbeatMs = 0L
+      viewModelScope.launch { repository.setTypingStatus(targetRoomId, false) }
+    }
   }
 
   fun openAdminAlertsChat() {
@@ -368,42 +419,112 @@ class ChatFeedViewModel(
     }
   }
 
-  fun addUserByUsername(username: String, note: String?, onSuccessClose: () -> Unit) {
-    val myProfile = currentMyProfile()
+  fun addUserByUsername(username: String, onSuccessClose: () -> Unit) {
+    _usernamePopupError.value = null
+    val cleanHandle = username.trim().removePrefix("@").lowercase()
+    if (cleanHandle.isBlank()) {
+      _usernamePopupError.value = "Please enter a username."
+      return
+    }
+
+    fun handleMatchedProfile(profile: PublicProfile) {
+      if (profile.userId == currentUserId) {
+        _usernamePopupError.value = "You cannot add your own username (@${profile.username})."
+        return
+      }
+      if (profile.banned || isMyAccountBanned()) {
+        _usernamePopupError.value = BANNED_CHAT_MESSAGE
+        _feedbackMessage.value = BANNED_CHAT_MESSAGE
+        return
+      }
+
+      val myProfile = currentMyProfile()
+      val roomId = ChatRepository.directRoomIdFor(currentUserId, profile.userId)
+      val existingRoom = (chatRooms.value as? UiState.Success)?.data?.firstOrNull { it.id == roomId }
+      val peerToken = "${profile.username.lowercase()}#${profile.usernameVersion.coerceAtLeast(1L)}"
+      if (existingRoom != null) {
+        val recordedToken = existingRoom.addedHandles[currentUserId]
+        if (recordedToken == peerToken || (recordedToken == null && profile.usernameVersion <= 1L)) {
+          _usernamePopupError.value = "@${profile.username} is already added in chat."
+          return
+        }
+      }
+
+      val sorted = listOf(currentUserId, profile.userId).sorted()
+      val myToken =
+        myProfile?.let { "${it.username.lowercase()}#${it.usernameVersion.coerceAtLeast(1L)}" } ?: ""
+      val initialHandles =
+        buildMap {
+          put(currentUserId, peerToken)
+          if (myToken.isNotBlank()) put(profile.userId, myToken)
+        }
+      val optimisticRoom =
+        existingRoom?.copy(
+          addedHandles = existingRoom.addedHandles + (currentUserId to peerToken),
+          title = profile.displayName.take(60).ifBlank { "Direct Chat" },
+          avatarUrl = profile.avatarUrl ?: existingRoom.avatarUrl,
+        )
+          ?: ChatRoom(
+            id = roomId,
+            type = ChatRoom.TYPE_DIRECT,
+            title = profile.displayName.take(60).ifBlank { "Direct Chat" },
+            avatarUrl = profile.avatarUrl,
+            createdBy = currentUserId,
+            memberUids = sorted,
+            visibility = ChatRoom.VISIBILITY_PRIVATE,
+            addedHandles = initialHandles,
+            lastMessageText = "Say hello!",
+            lastMessageSenderName = "Chat Feed",
+          )
+
+      _usernamePopupError.value = null
+      _isAdminAlertsChatOpen.value = false
+      _activeRoom.value = optimisticRoom
+      onSuccessClose()
+
+      viewModelScope.launch {
+        repository
+          .createOrOpenDirectRoom(
+            userId = currentUserId,
+            peer = profile,
+            myProfile = myProfile,
+            enforceDuplicateHandleCheck = true,
+          )
+          .onSuccess { confirmedRoom ->
+            if (_activeRoom.value?.id == confirmedRoom.id) {
+              _activeRoom.value = confirmedRoom
+            }
+          }
+          .onFailure { err ->
+            _feedbackMessage.value = err.localizedMessage ?: "Unable to sync chat"
+          }
+      }
+    }
+
+    val cachedProfiles = (publicProfiles.value as? UiState.Success)?.data
+    if (cachedProfiles != null) {
+      val matched = cachedProfiles.firstOrNull { it.username.equals(cleanHandle, ignoreCase = true) }
+      if (matched == null) {
+        _usernamePopupError.value = "Username @$cleanHandle does not exist."
+      } else {
+        handleMatchedProfile(matched)
+      }
+      return
+    }
+
     viewModelScope.launch {
-      _isActionBusy.value = true
       repository
-        .findProfileByUsername(username)
+        .findProfileByUsername(cleanHandle)
         .onSuccess { profile ->
           if (profile == null) {
-            _feedbackMessage.value = "No user found with username @$username"
+            _usernamePopupError.value = "Username @$cleanHandle does not exist."
           } else {
-            repository
-              .createOrOpenDirectRoom(
-                userId = currentUserId,
-                peer = profile,
-                initialNote = note,
-                myProfile = myProfile,
-                enforceDuplicateHandleCheck = true,
-              )
-              .onSuccess { room ->
-                onSuccessClose()
-                if (profile.banned || isMyAccountBanned()) {
-                  _feedbackMessage.value = BANNED_CHAT_MESSAGE
-                } else {
-                  _isAdminAlertsChatOpen.value = false
-                  _activeRoom.value = room
-                }
-              }
-              .onFailure { err ->
-                _feedbackMessage.value = err.localizedMessage ?: "Unable to open chat"
-              }
+            handleMatchedProfile(profile)
           }
         }
         .onFailure { err ->
-          _feedbackMessage.value = err.localizedMessage ?: "Username search failed"
+          _usernamePopupError.value = err.localizedMessage ?: "Username search failed"
         }
-      _isActionBusy.value = false
     }
   }
 
@@ -596,6 +717,7 @@ class ChatFeedViewModel(
     peerName: String,
     peerAvatarUrl: String?,
     roomId: String,
+    startWithVideo: Boolean = false,
   ) {
     val profiles = (publicProfiles.value as? UiState.Success)?.data.orEmpty()
     val peerProfile = profiles.firstOrNull { it.userId == peerId }
@@ -604,7 +726,7 @@ class ChatFeedViewModel(
       return
     }
     if (peerId.isBlank() || peerId == currentUserId) {
-      _feedbackMessage.value = "Select a user to start a voice call"
+      _feedbackMessage.value = "Select a user to start a call"
       return
     }
     val myProfile = currentMyProfile()
@@ -613,6 +735,21 @@ class ChatFeedViewModel(
         ?: Firebase.auth.currentUser?.displayName
         ?: "Chat User"
     val callerAvatar = myProfile?.avatarUrl ?: Firebase.auth.currentUser?.photoUrl?.toString()
+
+    _callStartWithVideo.value = startWithVideo
+    val optimistic =
+      VoiceCallSession(
+        id = "pending_${System.currentTimeMillis()}",
+        callerUid = currentUserId,
+        callerName = callerName,
+        callerAvatarUrl = callerAvatar,
+        calleeUid = peerId,
+        calleeName = peerName,
+        calleeAvatarUrl = peerAvatarUrl,
+        roomId = roomId,
+        status = VoiceCallSession.STATUS_RINGING,
+      )
+    _pendingOutgoingCall.value = optimistic
 
     viewModelScope.launch {
       repository
@@ -625,22 +762,27 @@ class ChatFeedViewModel(
           peerAvatarUrl = peerAvatarUrl,
           roomId = roomId,
         )
-        .onSuccess {
+        .onSuccess { created ->
+          if (_pendingOutgoingCall.value != null) {
+            _pendingOutgoingCall.value = created
+          }
           repository.logCall(
             userId = currentUserId,
             peerId = peerId,
             peerName = peerName,
             peerAvatarUrl = peerAvatarUrl,
-            callType = CallLog.CALL_VOICE,
+            callType = if (startWithVideo) CallLog.CALL_VIDEO else CallLog.CALL_VOICE,
           )
         }
         .onFailure { err ->
-          _feedbackMessage.value = err.localizedMessage ?: "Unable to start voice call"
+          _pendingOutgoingCall.value = null
+          _feedbackMessage.value = err.localizedMessage ?: "Unable to start call"
         }
     }
   }
 
   fun acceptVoiceCall(callId: String) {
+    if (callId.startsWith("pending_")) return
     viewModelScope.launch {
       repository
         .updateVoiceCall(callId = callId, status = VoiceCallSession.STATUS_CONNECTED)
@@ -651,6 +793,9 @@ class ChatFeedViewModel(
   }
 
   fun declineVoiceCall(callId: String) {
+    _pendingOutgoingCall.value = null
+    _callStartWithVideo.value = false
+    if (callId.startsWith("pending_")) return
     viewModelScope.launch {
       repository
         .updateVoiceCall(callId = callId, status = VoiceCallSession.STATUS_DECLINED)
@@ -661,6 +806,9 @@ class ChatFeedViewModel(
   }
 
   fun endVoiceCall(callId: String) {
+    _pendingOutgoingCall.value = null
+    _callStartWithVideo.value = false
+    if (callId.startsWith("pending_")) return
     viewModelScope.launch {
       repository
         .updateVoiceCall(callId = callId, status = VoiceCallSession.STATUS_ENDED)
@@ -672,6 +820,12 @@ class ChatFeedViewModel(
 
   fun toggleVoiceCallMute(session: VoiceCallSession) {
     val isCaller = session.callerUid == currentUserId
+    if (session.id.startsWith("pending_")) {
+      _pendingOutgoingCall.value =
+        if (isCaller) session.copy(callerMuted = !session.callerMuted)
+        else session.copy(calleeMuted = !session.calleeMuted)
+      return
+    }
     viewModelScope.launch {
       repository.updateVoiceCall(
         callId = session.id,
@@ -682,6 +836,10 @@ class ChatFeedViewModel(
   }
 
   fun toggleVoiceCallSpeaker(session: VoiceCallSession) {
+    if (session.id.startsWith("pending_")) {
+      _pendingOutgoingCall.value = session.copy(speakerOn = !session.speakerOn)
+      return
+    }
     viewModelScope.launch {
       repository.updateVoiceCall(
         callId = session.id,
@@ -825,6 +983,7 @@ class ChatFeedViewModel(
   }
 
   suspend fun markOfflineBeforeSignOut() {
+    clearTypingStatus()
     repository.setOfflinePresence(currentUserId)
   }
 

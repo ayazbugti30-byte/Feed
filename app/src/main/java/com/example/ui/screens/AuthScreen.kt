@@ -73,6 +73,8 @@ import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.firebase.attemptAutoSignIn
 import com.example.data.firebase.onGoogleSignInClicked
+import com.example.data.local.LocalAccountStore
+import com.example.data.local.LocalUsernameAccount
 import com.example.data.model.PendingOnboardingProfile
 import com.example.ui.components.ChatFeedBrandTitle
 import com.example.ui.theme.IceBlueBackground
@@ -93,7 +95,9 @@ import java.util.TimeZone
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AuthScreen(
+  accountStore: LocalAccountStore,
   onAuthSuccess: (PendingOnboardingProfile?) -> Unit,
+  onLocalAuthSuccess: (LocalUsernameAccount) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -155,11 +159,11 @@ fun AuthScreen(
     val cleanConfirm = confirmPin.trim()
     if (cleanPassword.isNotEmpty() || cleanConfirm.isNotEmpty()) {
       if (cleanPassword.length < 4) {
-        errorMessage = "App Lock Password must be 4 to 32 characters."
+        errorMessage = "Password must be 4 to 32 characters."
         return false to null
       }
       if (cleanPassword != cleanConfirm) {
-        errorMessage = "App Lock Password and Confirm Password do not match."
+        errorMessage = "Password and Confirm Password do not match."
         return false to null
       }
     }
@@ -185,7 +189,7 @@ fun AuthScreen(
   fun buildReturningLoginProfileOrError(): Pair<Boolean, PendingOnboardingProfile?> {
     val cleanPassword = loginPin.trim()
     if (cleanPassword.isNotEmpty() && cleanPassword.length < 4) {
-      errorMessage = "App Lock Password must be 4 to 32 characters."
+      errorMessage = "Password must be 4 to 32 characters."
       return false to null
     }
     val profile =
@@ -195,6 +199,35 @@ fun AuthScreen(
         null
       }
     return true to profile
+  }
+
+  fun continueDirectlyWithUsername() {
+    errorMessage = null
+    if (isSignUpMode) {
+      val cleanHandle = accountStore.normalizeUsername(signUpUsername)
+      if (cleanHandle.isEmpty()) {
+        errorMessage = "Please enter a @username to continue."
+        return
+      }
+      val (ok, _) = buildSignUpPendingProfileOrError()
+      if (!ok) return
+      accountStore
+        .createOrConfirmAccount(
+          fullName = fullName,
+          rawUsername = signUpUsername,
+          dateOfBirth = dateOfBirth,
+          password = signUpPin,
+        )
+        .onSuccess { account -> onLocalAuthSuccess(account) }
+        .onFailure { err -> errorMessage = err.localizedMessage ?: "Unable to create account." }
+    } else {
+      val (ok, _) = buildReturningLoginProfileOrError()
+      if (!ok) return
+      accountStore
+        .loginWithUsername(rawUsername = loginUsername, password = loginPin)
+        .onSuccess { account -> onLocalAuthSuccess(account) }
+        .onFailure { err -> errorMessage = err.localizedMessage ?: "Unable to login." }
+    }
   }
 
   Box(
@@ -296,7 +329,7 @@ fun AuthScreen(
           horizontalAlignment = Alignment.Start,
         ) {
           Text(
-            text = if (isSignUpMode) "Create your Blue Edition profile" else "Welcome back!",
+            text = if (isSignUpMode) "Create Your Profile" else "Welcome back!",
             style = MaterialTheme.typography.titleLarge,
             color = InkSlate,
             fontWeight = FontWeight.Bold,
@@ -305,9 +338,9 @@ fun AuthScreen(
           Text(
             text =
               if (isSignUpMode) {
-                "Pick your handle and details, then verify instantly with Google."
+                "Enter your username and details to get started right away."
               } else {
-                "Sign in with your verified Google account to sync chats & profile."
+                "Sign in with your username or Google account."
               },
             style = MaterialTheme.typography.bodySmall,
             color = MutedSlate,
@@ -348,7 +381,7 @@ fun AuthScreen(
             OutlinedTextField(
               value = fullName,
               onValueChange = { fullName = it.take(50) },
-              placeholder = { Text("Ayaz Bugti") },
+              placeholder = { Text("Your Name") },
               leadingIcon = {
                 Icon(Icons.Filled.Person, contentDescription = null, tint = PrimaryBlue)
               },
@@ -379,7 +412,7 @@ fun AuthScreen(
               onValueChange = { raw ->
                 signUpUsername = raw.take(40)
               },
-              placeholder = { Text("@ayaz_bugti") },
+              placeholder = { Text("username") },
               leadingIcon = {
                 Icon(Icons.Filled.AlternateEmail, contentDescription = null, tint = PrimaryBlue)
               },
@@ -397,9 +430,6 @@ fun AuthScreen(
               value = dateOfBirth,
               onValueChange = { dateOfBirth = it.take(20) },
               placeholder = { Text("YYYY-MM-DD") },
-              leadingIcon = {
-                Icon(Icons.Filled.CalendarToday, contentDescription = null, tint = PrimaryBlue)
-              },
               trailingIcon = {
                 IconButton(
                   onClick = { showDobPicker = true },
@@ -421,11 +451,11 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            AuthFieldLabel("App Lock Password (optional)")
+            AuthFieldLabel("Password (optional)")
             OutlinedTextField(
               value = signUpPin,
               onValueChange = { signUpPin = it.take(32) },
-              placeholder = { Text("Enter App Lock Password") },
+              placeholder = { Text("Enter Password") },
               leadingIcon = {
                 Icon(Icons.Filled.Lock, contentDescription = null, tint = PrimaryBlue)
               },
@@ -458,11 +488,11 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            AuthFieldLabel("Confirm App Lock Password")
+            AuthFieldLabel("Confirm Password")
             OutlinedTextField(
               value = confirmPin,
               onValueChange = { confirmPin = it.take(32) },
-              placeholder = { Text("Confirm App Lock Password") },
+              placeholder = { Text("Confirm Password") },
               leadingIcon = {
                 Icon(Icons.Filled.Lock, contentDescription = null, tint = PrimaryBlue)
               },
@@ -510,11 +540,11 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            AuthFieldLabel("App Lock Password (optional)")
+            AuthFieldLabel("Password (optional)")
             OutlinedTextField(
               value = loginPin,
               onValueChange = { loginPin = it.take(32) },
-              placeholder = { Text("Enter App Lock Password") },
+              placeholder = { Text("Enter Password") },
               leadingIcon = {
                 Icon(Icons.Filled.Lock, contentDescription = null, tint = PrimaryBlue)
               },
@@ -561,21 +591,13 @@ fun AuthScreen(
                 )
                 .clip(ctaShape)
                 .background(Brush.horizontalGradient(listOf(RoyalBlue, PrimaryBlue, SkyBlue)))
-                .clickable(enabled = !busy) {
-                  val (ok, pending) =
-                    if (isSignUpMode) {
-                      buildSignUpPendingProfileOrError()
-                    } else {
-                      buildReturningLoginProfileOrError()
-                    }
-                  if (ok) {
-                    launchGoogleAuth(pending)
-                  }
+                .clickable(enabled = !isLoading) {
+                  continueDirectlyWithUsername()
                 }
                 .testTag(if (isSignUpMode) "signup_continue_button" else "login_continue_button"),
             contentAlignment = Alignment.Center,
           ) {
-            if (busy) {
+            if (isLoading) {
               CircularProgressIndicator(
                 color = Color.White,
                 strokeWidth = 2.5.dp,
