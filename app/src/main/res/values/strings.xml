@@ -1,0 +1,59 @@
+<resources>
+    <string name="app_name">Chat Feed</string>
+    <string name="brand_title_chat">Chat </string>
+    <string name="brand_title_feed">Feed</string>
+    <string name="brand_tagline">Chat • Connect • Share</string>
+    <string name="auth_welcome_title">Welcome Back!</string>
+    <string name="auth_welcome_subtitle">Sign in with Google to join live chats</string>
+    <string name="auth_sign_in_google">Continue with Google</string>
+    <string name="auth_security_note">Secured by Firebase &amp; Google Identity</string>
+
+    <string name="tab_chats">Chats</string>
+    <string name="tab_groups">Groups</string>
+    <string name="tab_status">Status</string>
+    <string name="tab_calls">Calls</string>
+
+    <string name="nav_home">Home</string>
+    <string name="nav_people">People</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_profile">Profile</string>
+
+    <string name="search_chats_hint">Search chats or people…</string>
+    <string name="type_message_hint">Type a message…</string>
+    <string name="online_live_status">Online • Live</string>
+
+    <string name="profile_edit_title">Edit Your Profile</string>
+    <string name="profile_display_name_label">Display Name</string>
+    <string name="profile_username_label">Username</string>
+    <string name="profile_bio_label">Bio / Mood</string>
+    <string name="profile_photo_url_label">Photo URL (optional)</string>
+    <string name="profile_save">Save Profile</string>
+    <string name="profile_pick_photo">Choose Photo</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_create">Create</string>
+    <string name="action_sign_out">Sign Out</string>
+
+    <string name="new_group_title">Create Group Chat</string>
+    <string name="new_group_name_hint">Group name (e.g. Friends Group)</string>
+    <string name="new_status_title">Post Status Update</string>
+    <string name="new_status_hint">Share what is on your mind…</string>
+    <string name="new_status_mood_hint">Mood tag (e.g. Happy, Coding)</string>
+
+    <string name="settings_permissions_title">Device Permissions</string>
+    <string name="perm_notifications">Notifications</string>
+    <string name="perm_camera">Camera</string>
+    <string name="perm_microphone">Microphone</string>
+    <string name="perm_granted">Allowed</string>
+    <string name="perm_request">Allow</string>
+
+    <string name="empty_chats_title">No conversations yet</string>
+    <string name="empty_chats_subtitle">Tap + to open Global Community or start a chat from People</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_search">Search</string>
+    <string name="cd_menu">Menu</string>
+    <string name="cd_more_options">More options</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_attach_media">Attach media or camera</string>
+    <string name="cd_new_chat">New chat or action</string>
+    <string name="cd_global_room">Open Global Community Chat</string>
+</resources>

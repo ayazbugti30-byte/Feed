@@ -1,0 +1,1283 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.model.AdminConfig
+import com.example.data.model.ChatMessage
+import com.example.data.model.ChatRoom
+import com.example.data.model.ModerationReport
+import com.example.data.model.PublicProfile
+import com.example.data.model.StatusUpdate
+import com.example.data.model.VoiceCallSession
+import com.example.ui.components.ChatFeedBottomBar
+import com.example.ui.components.ChatFeedBrandTitle
+import com.example.ui.components.ChatRoomCard
+import com.example.ui.components.EmptyFeedState
+import com.example.ui.components.FilterTabsRow
+import com.example.ui.components.StoriesStrip
+import com.example.ui.components.formatChatTimestamp
+import com.example.ui.theme.DeepPlum
+import com.example.ui.theme.InputFill
+import com.example.ui.theme.MutedSlate
+import com.example.ui.theme.PaleBlueBorder
+import com.example.ui.theme.PrimaryBlue
+import com.example.ui.theme.RoyalBlue
+import com.example.ui.theme.SkyBlue
+import com.example.ui.theme.SoftBlueTint
+import com.example.ui.viewmodel.BottomNavDestination
+import com.example.ui.viewmodel.ChatFeedViewModel
+import com.example.ui.viewmodel.ChatViewModel
+import com.example.ui.viewmodel.FeedFilterTab
+import com.example.ui.viewmodel.UiState
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+
+private data class ReportTarget(
+  val userId: String,
+  val displayName: String,
+  val username: String?,
+  val roomId: String?,
+)
+
+@Composable
+fun HomeFeedScreen(
+  viewModel: ChatFeedViewModel,
+  chatViewModel: ChatViewModel,
+  isNetworkOnline: Boolean = true,
+  isDarkTheme: Boolean = false,
+  onToggleTheme: () -> Unit = {},
+  onSignOut: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+  val bottomNav by viewModel.bottomNav.collectAsStateWithLifecycle()
+  val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+  val isSearchVisible by viewModel.isSearchVisible.collectAsStateWithLifecycle()
+  val activeRoom by viewModel.activeRoom.collectAsStateWithLifecycle()
+  val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
+  val chatFeedbackMessage by chatViewModel.feedbackMessage.collectAsStateWithLifecycle()
+  val isActionBusy by viewModel.isActionBusy.collectAsStateWithLifecycle()
+
+  val chatRoomsState by viewModel.chatRooms.collectAsStateWithLifecycle()
+  val profilesState by viewModel.publicProfiles.collectAsStateWithLifecycle()
+  val statusesState by viewModel.statuses.collectAsStateWithLifecycle()
+  val callLogsState by viewModel.callLogs.collectAsStateWithLifecycle()
+  val privateSettingsState by viewModel.privateSettings.collectAsStateWithLifecycle()
+  val currentUserEmail by viewModel.currentUserEmail.collectAsStateWithLifecycle()
+  val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+  val moderationReportsState by viewModel.moderationReports.collectAsStateWithLifecycle()
+  val activeMessagesState by chatViewModel.messages.collectAsStateWithLifecycle()
+  val isAppUnlockedThisSession by viewModel.isAppUnlockedThisSession.collectAsStateWithLifecycle()
+  val isAdminAlertsChatOpen by viewModel.isAdminAlertsChatOpen.collectAsStateWithLifecycle()
+  val activeVoiceCall by viewModel.activeVoiceCall.collectAsStateWithLifecycle()
+
+  LaunchedEffect(activeRoom?.id) {
+    chatViewModel.bindToRoom(activeRoom)
+  }
+
+  val snackbarHostState = remember { SnackbarHostState() }
+  LaunchedEffect(feedbackMessage) {
+    val msg = feedbackMessage ?: return@LaunchedEffect
+    snackbarHostState.showSnackbar(msg)
+    viewModel.clearFeedback()
+  }
+
+  var showOverflowMenu by remember { mutableStateOf(false) }
+  var showEditProfileDialog by remember { mutableStateOf(false) }
+  var showNewGroupDialog by remember { mutableStateOf(false) }
+  var showStoryCreatorDialog by remember { mutableStateOf(false) }
+  var showUsernamePopup by remember { mutableStateOf(false) }
+  var showAdminModerationModal by remember { mutableStateOf(false) }
+  var compactPopupReport by remember { mutableStateOf<ModerationReport?>(null) }
+  var reportTarget by remember { mutableStateOf<ReportTarget?>(null) }
+  var viewingStoryId by remember { mutableStateOf<String?>(null) }
+  var isCallMinimized by remember(activeVoiceCall?.id) { mutableStateOf(false) }
+
+  val profilesList = (profilesState as? UiState.Success)?.data.orEmpty()
+  val profilesById = remember(profilesList) { profilesList.associateBy { it.userId } }
+  val myProfile = profilesById[viewModel.currentUserId]
+  val fallbackName = Firebase.auth.currentUser?.displayName ?: "Chat User"
+  val liveStories = (statusesState as? UiState.Success)?.data.orEmpty()
+  val myActiveStory = liveStories.firstOrNull { it.userId == viewModel.currentUserId }
+  val activeViewingStory = viewingStoryId?.let { id -> liveStories.firstOrNull { it.id == id } }
+  val chatRoomsList = (chatRoomsState as? UiState.Success)?.data.orEmpty()
+  val moderationReportsList = (moderationReportsState as? UiState.Success)?.data.orEmpty()
+  val latestPendingOnlyReport =
+    moderationReportsList.firstOrNull { it.status == ModerationReport.STATUS_PENDING }
+  val latestPendingReport = latestPendingOnlyReport ?: moderationReportsList.firstOrNull()
+  val pendingModerationCount =
+    moderationReportsList.count { it.status == ModerationReport.STATUS_PENDING }
+  var lastAutoTriggeredReportId by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(isAdmin, latestPendingOnlyReport?.id) {
+    val pending = latestPendingOnlyReport ?: return@LaunchedEffect
+    if (isAdmin && pending.id != lastAutoTriggeredReportId) {
+      lastAutoTriggeredReportId = pending.id
+      showAdminModerationModal = true
+    }
+  }
+
+  LaunchedEffect(activeRoom?.id, profilesList) {
+    val room = activeRoom ?: return@LaunchedEffect
+    if (viewModel.isRoomOrPeerBanned(room)) {
+      viewModel.closeRoom()
+      viewModel.showFeedback("This account/chat is banned")
+    }
+  }
+
+  if (bottomNav != BottomNavDestination.HOME && activeRoom == null && !isAdminAlertsChatOpen && activeViewingStory == null) {
+    BackHandler { viewModel.selectBottomNav(BottomNavDestination.HOME) }
+  }
+
+  if (isAdmin && isAdminAlertsChatOpen) {
+    Box(modifier = modifier.fillMaxSize()) {
+      AdminAlertsChatScreen(
+        currentUserId = viewModel.currentUserId,
+        currentUserEmail = currentUserEmail,
+        reportsState = moderationReportsState,
+        profilesById = profilesById,
+        isBusy = isActionBusy,
+        onBack = { viewModel.closeAdminAlertsChat() },
+        onOpenFullModerationModal = { showAdminModerationModal = true },
+        onIgnoreReport = { reportId -> viewModel.ignoreReport(reportId) },
+        onBanUser = { targetUid, reportId -> viewModel.banUser(targetUid, reportId) },
+        onRecoverUser = { targetUid, reportId -> viewModel.recoverUser(targetUid, reportId) },
+        modifier = Modifier.fillMaxSize(),
+      )
+      SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),
+      )
+      if (showAdminModerationModal) {
+        AdminModerationModal(
+          currentUserId = viewModel.currentUserId,
+          currentUserEmail = currentUserEmail,
+          reportsState = moderationReportsState,
+          profiles = profilesList,
+          chatRooms = chatRoomsList,
+          isBusy = isActionBusy,
+          onDismiss = { showAdminModerationModal = false },
+          onIgnoreReport = { reportId -> viewModel.ignoreReport(reportId) },
+          onBanUser = { targetUid, reportId -> viewModel.banUser(targetUid, reportId) },
+          onRecoverUser = { targetUid, reportId -> viewModel.recoverUser(targetUid, reportId) },
+        )
+      }
+      activeVoiceCall?.let { callSession ->
+        if (isCallMinimized) {
+          MinimizedCallBanner(
+            session = callSession,
+            currentUserId = viewModel.currentUserId,
+            onExpand = { isCallMinimized = false },
+            onEnd = { viewModel.endVoiceCall(it) },
+            modifier = Modifier.align(Alignment.TopCenter),
+          )
+        } else {
+          VoiceCallOverlay(
+            session = callSession,
+            currentUserId = viewModel.currentUserId,
+            isDarkTheme = isDarkTheme,
+            availablePeers = profilesList,
+            onAccept = { viewModel.acceptVoiceCall(it) },
+            onDecline = { viewModel.declineVoiceCall(it) },
+            onEnd = { viewModel.endVoiceCall(it) },
+            onToggleMute = { viewModel.toggleVoiceCallMute(it) },
+            onToggleSpeaker = { viewModel.toggleVoiceCallSpeaker(it) },
+            onMinimize = { isCallMinimized = true },
+            onToggleTheme = onToggleTheme,
+            onNotify = { msg -> viewModel.showFeedback(msg) },
+          )
+        }
+      }
+    }
+    return
+  }
+
+  val currentRoom = activeRoom
+  if (currentRoom != null) {
+    val (resolvedTitle, resolvedAvatar) =
+      resolveRoomDisplay(currentRoom, viewModel.currentUserId, profilesById)
+    val otherUid =
+      if (currentRoom.type == ChatRoom.TYPE_DIRECT) {
+        currentRoom.memberUids.firstOrNull { it != viewModel.currentUserId }
+      } else {
+        currentRoom.createdBy.takeIf { it != viewModel.currentUserId }
+          ?: currentRoom.memberUids.firstOrNull { it != viewModel.currentUserId }
+      }
+    val peerProfile = otherUid?.let { profilesById[it] }
+    val isPeerVerified =
+      currentRoom.type == ChatRoom.TYPE_DIRECT &&
+        peerProfile != null &&
+        AdminConfig.hasExclusiveBlueTick(
+          verified = peerProfile.verified,
+          username = peerProfile.username,
+        )
+    val isRoomBanned = viewModel.isRoomOrPeerBanned(currentRoom)
+    val canReport = otherUid != null && otherUid != viewModel.currentUserId
+
+    val mySenderName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: fallbackName
+    val mySenderAvatar = myProfile?.avatarUrl ?: Firebase.auth.currentUser?.photoUrl?.toString()
+    Box(modifier = modifier.fillMaxSize()) {
+      ChatRoomScreen(
+        room = currentRoom,
+        displayTitle = resolvedTitle,
+        displayAvatarUrl = resolvedAvatar,
+        displayBannerUrl = peerProfile?.bannerUrl,
+        currentUserId = viewModel.currentUserId,
+        profilesById = profilesById,
+        isPeerVerified = isPeerVerified,
+        isPeerHasActiveStory = otherUid != null && liveStories.any { it.userId == otherUid },
+        isRoomBanned = isRoomBanned,
+        canReport = canReport,
+        isNetworkOnline = isNetworkOnline,
+        isDarkTheme = isDarkTheme,
+        onToggleTheme = onToggleTheme,
+        messagesState = activeMessagesState,
+        feedbackMessage = chatFeedbackMessage ?: feedbackMessage,
+        onClearFeedback = {
+          chatViewModel.clearFeedback()
+          viewModel.clearFeedback()
+        },
+        onBack = { viewModel.closeRoom() },
+        onSendMessage = { text, type, replyQuote ->
+          if (viewModel.isRoomOrPeerBanned(currentRoom)) {
+            viewModel.showFeedback("This account/chat is banned")
+          } else {
+            chatViewModel.sendMessage(
+              collectionPath = "chat_rooms/${currentRoom.id}/messages",
+              text = text,
+              senderName = mySenderName,
+              senderAvatarUrl = mySenderAvatar,
+              roomVisibility = currentRoom.visibility,
+              memberUids = currentRoom.memberUids,
+              messageType = type,
+              replyToMessageId = replyQuote?.messageId,
+              replyToSenderName = replyQuote?.senderName,
+              replyToText = replyQuote?.text,
+              replyToMessageType = replyQuote?.messageType,
+            )
+          }
+        },
+        onSendVoiceMessage = { audioBase64, durationMs, text, replyQuote ->
+          if (viewModel.isRoomOrPeerBanned(currentRoom)) {
+            viewModel.showFeedback("This account/chat is banned")
+          } else {
+            chatViewModel.sendMessage(
+              collectionPath = "chat_rooms/${currentRoom.id}/messages",
+              text = text,
+              senderName = mySenderName,
+              senderAvatarUrl = mySenderAvatar,
+              roomVisibility = currentRoom.visibility,
+              memberUids = currentRoom.memberUids,
+              messageType = ChatMessage.TYPE_VOICE,
+              audioBase64 = audioBase64,
+              audioDurationMs = durationMs,
+              replyToMessageId = replyQuote?.messageId,
+              replyToSenderName = replyQuote?.senderName,
+              replyToText = replyQuote?.text,
+              replyToMessageType = replyQuote?.messageType,
+            )
+          }
+        },
+        onUpdateMessage = { msgId, newText -> chatViewModel.updateMessage(msgId, newText) },
+        onDeleteMessage = { msgId -> chatViewModel.deleteMessage(msgId) },
+        onStartVoiceCall = { peerId, peerName, peerAvatar ->
+          viewModel.startVoiceCall(peerId, peerName, peerAvatar, currentRoom.id)
+        },
+        onLogCall = { peerId, peerName, peerAvatar, callType ->
+          viewModel.logCall(peerId, peerName, peerAvatar, callType)
+        },
+        onReportRoom = {
+          if (otherUid != null && otherUid != viewModel.currentUserId) {
+            reportTarget =
+              ReportTarget(
+                userId = otherUid,
+                displayName = peerProfile?.displayName ?: resolvedTitle,
+                username = peerProfile?.username,
+                roomId = currentRoom.id,
+              )
+          }
+        },
+        onNotify = { msg -> viewModel.showFeedback(msg) },
+        modifier = Modifier.fillMaxSize(),
+      )
+
+      activeVoiceCall?.let { callSession ->
+        if (isCallMinimized) {
+          MinimizedCallBanner(
+            session = callSession,
+            currentUserId = viewModel.currentUserId,
+            onExpand = { isCallMinimized = false },
+            onEnd = { viewModel.endVoiceCall(it) },
+            modifier = Modifier.align(Alignment.TopCenter),
+          )
+        } else {
+          VoiceCallOverlay(
+            session = callSession,
+            currentUserId = viewModel.currentUserId,
+            isDarkTheme = isDarkTheme,
+            availablePeers = profilesList,
+            onAccept = { viewModel.acceptVoiceCall(it) },
+            onDecline = { viewModel.declineVoiceCall(it) },
+            onEnd = { viewModel.endVoiceCall(it) },
+            onToggleMute = { viewModel.toggleVoiceCallMute(it) },
+            onToggleSpeaker = { viewModel.toggleVoiceCallSpeaker(it) },
+            onMinimize = { isCallMinimized = true },
+            onToggleTheme = onToggleTheme,
+            onNotify = { msg -> viewModel.showFeedback(msg) },
+          )
+        }
+      }
+    }
+
+    reportTarget?.let { target ->
+      ReportModerationDialog(
+        targetDisplayName = target.displayName,
+        targetUsername = target.username,
+        isBusy = isActionBusy,
+        onDismiss = { reportTarget = null },
+        onSubmit = { reason ->
+          viewModel.submitReport(
+            targetUserId = target.userId,
+            targetDisplayName = target.displayName,
+            targetUsername = target.username,
+            roomId = target.roomId,
+            reason = reason,
+          )
+          reportTarget = null
+        },
+      )
+    }
+    return
+  }
+
+  Scaffold(
+    containerColor = MaterialTheme.colorScheme.background,
+    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+    bottomBar = {
+      ChatFeedBottomBar(
+        selectedTab = selectedTab,
+        selectedBottomNav = bottomNav,
+        onSelectChats = { viewModel.selectFilterTab(FeedFilterTab.CHATS) },
+        onSelectGroups = { viewModel.selectFilterTab(FeedFilterTab.GROUPS) },
+        onCenterClick = { showStoryCreatorDialog = true },
+        onSelectCalls = { viewModel.selectFilterTab(FeedFilterTab.CALLS) },
+        onSelectSettings = { viewModel.selectBottomNav(BottomNavDestination.SETTINGS) },
+      )
+    },
+    floatingActionButton = {
+      if (bottomNav == BottomNavDestination.HOME || bottomNav == BottomNavDestination.PEOPLE) {
+        FloatingActionButton(
+          onClick = {
+            if (bottomNav == BottomNavDestination.HOME && selectedTab == FeedFilterTab.GROUPS) {
+              showNewGroupDialog = true
+            } else if (bottomNav == BottomNavDestination.HOME && selectedTab == FeedFilterTab.STATUS) {
+              showStoryCreatorDialog = true
+            } else {
+              showUsernamePopup = true
+            }
+          },
+          shape = CircleShape,
+          containerColor = PrimaryBlue,
+          contentColor = Color.White,
+          elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
+          modifier = Modifier.size(54.dp).testTag("fab_compose"),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Edit,
+            contentDescription = stringResource(R.string.cd_new_chat),
+            modifier = Modifier.size(22.dp),
+          )
+        }
+      }
+    },
+    modifier = modifier.fillMaxSize(),
+  ) { innerPadding ->
+    Box(
+      modifier = Modifier.fillMaxSize().padding(bottom = innerPadding.calculateBottomPadding()),
+      contentAlignment = Alignment.TopCenter,
+    ) {
+      Column(modifier = Modifier.fillMaxSize().widthIn(max = 720.dp)) {
+        // Main Blue Edition Gradient Top Header (hidden on ProfileSettingsScreen which uses its own Profile header)
+        if (bottomNav != BottomNavDestination.SETTINGS && bottomNav != BottomNavDestination.PROFILE) {
+          Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .background(Brush.horizontalGradient(listOf(RoyalBlue, PrimaryBlue, SkyBlue)))
+                  .statusBarsPadding()
+                  .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.testTag("top_brand_row"),
+              ) {
+                Box(
+                  modifier =
+                    Modifier.size(34.dp)
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(Color.White),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Chat,
+                    contentDescription = null,
+                    tint = PrimaryBlue,
+                    modifier = Modifier.size(19.dp),
+                  )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                ChatFeedBrandTitle(onDarkBackground = true)
+              }
+
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isAdmin) {
+                  Box {
+                    IconButton(
+                      onClick = { showAdminModerationModal = true },
+                      modifier = Modifier.testTag("top_admin_moderation_button"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Filled.AdminPanelSettings,
+                        contentDescription = "Admin Moderation Alerts",
+                        tint = Color.White,
+                      )
+                    }
+                    if (pendingModerationCount > 0) {
+                      Box(
+                        modifier =
+                          Modifier.align(Alignment.TopEnd)
+                            .padding(top = 4.dp, end = 4.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center,
+                      ) {
+                        Text(
+                          text = pendingModerationCount.toString(),
+                          style = MaterialTheme.typography.labelSmall,
+                          color = Color.White,
+                          fontWeight = FontWeight.Bold,
+                        )
+                      }
+                    }
+                  }
+                }
+                IconButton(
+                  onClick = { viewModel.selectBottomNav(BottomNavDestination.SETTINGS) },
+                  modifier = Modifier.testTag("top_shield_settings_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Shield,
+                    contentDescription = stringResource(R.string.nav_settings),
+                    tint = Color.White,
+                  )
+                }
+                IconButton(
+                  onClick = { viewModel.selectBottomNav(BottomNavDestination.PEOPLE) },
+                  modifier = Modifier.testTag("top_people_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.People,
+                    contentDescription = stringResource(R.string.nav_people),
+                    tint = Color.White,
+                  )
+                }
+                IconButton(
+                  onClick = { viewModel.toggleSearch() },
+                  modifier = Modifier.testTag("top_search_button"),
+                ) {
+                  Icon(
+                    imageVector = if (isSearchVisible) Icons.Filled.Close else Icons.Filled.Search,
+                    contentDescription = stringResource(R.string.cd_search),
+                    tint = Color.White,
+                  )
+                }
+                Box {
+                  IconButton(
+                    onClick = { showOverflowMenu = true },
+                    modifier = Modifier.testTag("top_more_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.MoreVert,
+                      contentDescription = stringResource(R.string.cd_more_options),
+                      tint = Color.White,
+                    )
+                  }
+                  DropdownMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { showOverflowMenu = false },
+                  ) {
+                    if (isAdmin) {
+                      DropdownMenuItem(
+                        text = {
+                          Text(
+                            if (pendingModerationCount > 0) {
+                              "Admin Moderation Alerts ($pendingModerationCount)"
+                            } else {
+                              "Admin Moderation Alerts"
+                            }
+                          )
+                        },
+                        onClick = {
+                          showOverflowMenu = false
+                          showAdminModerationModal = true
+                        },
+                      )
+                    }
+                    DropdownMenuItem(
+                      text = { Text("Global Community") },
+                      onClick = {
+                        showOverflowMenu = false
+                        viewModel.openGlobalCommunityRoom()
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = { Text("Add by @username") },
+                      onClick = {
+                        showOverflowMenu = false
+                        showUsernamePopup = true
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = { Text(stringResource(R.string.new_group_title)) },
+                      onClick = {
+                        showOverflowMenu = false
+                        showNewGroupDialog = true
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = { Text(stringResource(R.string.nav_profile)) },
+                      onClick = {
+                        showOverflowMenu = false
+                        viewModel.selectBottomNav(BottomNavDestination.PROFILE)
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = { Text(stringResource(R.string.profile_edit_title)) },
+                      onClick = {
+                        showOverflowMenu = false
+                        showEditProfileDialog = true
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = { Text(if (isDarkTheme) "White Theme" else "Black Theme") },
+                      leadingIcon = {
+                        Icon(
+                          imageVector = if (isDarkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                          contentDescription = null,
+                        )
+                      },
+                      onClick = {
+                        showOverflowMenu = false
+                        onToggleTheme()
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = { Text(stringResource(R.string.action_sign_out)) },
+                      onClick = {
+                        showOverflowMenu = false
+                        onSignOut()
+                      },
+                    )
+                  }
+                }
+              }
+            }
+          }
+
+          AnimatedVisibility(visible = isSearchVisible) {
+            Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+              OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { viewModel.updateSearchQuery(it) },
+                placeholder = { Text(stringResource(R.string.search_chats_hint)) },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                colors =
+                  OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    focusedBorderColor = PrimaryBlue,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                  ),
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .testTag("search_input_field"),
+              )
+            }
+          }
+
+          if (bottomNav == BottomNavDestination.HOME) {
+            FilterTabsRow(
+              selectedTab = selectedTab,
+              onSelectTab = { viewModel.selectFilterTab(it) },
+            )
+          }
+        }
+        }
+
+        AnimatedVisibility(visible = !isNetworkOnline) {
+          Surface(
+            color = Color(0xFFFEF3C7),
+            modifier = Modifier.fillMaxWidth().testTag("offline_sync_banner"),
+          ) {
+            Text(
+              text = "Offline — messages & edits will sync live when reconnected",
+              style = MaterialTheme.typography.labelMedium,
+              color = Color(0xFF92400E),
+              modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+          }
+        }
+
+        // Main Content Body
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+          when (bottomNav) {
+            BottomNavDestination.HOME -> {
+              when (selectedTab) {
+                FeedFilterTab.CHATS,
+                FeedFilterTab.GROUPS -> {
+                  RoomsFeedContent(
+                    roomsState = chatRoomsState,
+                    stories = liveStories,
+                    selectedTab = selectedTab,
+                    currentUserId = viewModel.currentUserId,
+                    profilesById = profilesById,
+                    searchQuery = searchQuery,
+                    isAdmin = isAdmin,
+                    pendingModerationCount = pendingModerationCount,
+                    latestModerationReport = latestPendingReport,
+                    onOpenAdminAlertsChat = { viewModel.openAdminAlertsChat() },
+                    onQuickActionReport = { report -> compactPopupReport = report },
+                    onOpenRoom = { viewModel.openRoom(it) },
+                    onAddStoryClick = { showStoryCreatorDialog = true },
+                    onStoryClick = { story ->
+                      viewingStoryId = story.id
+                      viewModel.incrementStoryView(story.id)
+                    },
+                  )
+                }
+                FeedFilterTab.STATUS -> {
+                  StatusFeedView(
+                    statusesState = statusesState,
+                    currentUserId = viewModel.currentUserId,
+                    searchQuery = searchQuery,
+                    onOpenNewStatus = { showStoryCreatorDialog = true },
+                    onStoryClick = { story ->
+                      viewingStoryId = story.id
+                      viewModel.incrementStoryView(story.id)
+                    },
+                    onDeleteStatus = { viewModel.deleteStatus(it) },
+                  )
+                }
+                FeedFilterTab.CALLS -> {
+                  CallsHistoryView(
+                    callLogsState = callLogsState,
+                    profilesState = profilesState,
+                    currentUserId = viewModel.currentUserId,
+                    onStartVoiceCall = { peer ->
+                      viewModel.startVoiceCall(
+                        peerId = peer.userId,
+                        peerName = peer.displayName,
+                        peerAvatarUrl = peer.avatarUrl,
+                        roomId = "call_${peer.userId}",
+                      )
+                    },
+                    onLogCall = { peer, callType ->
+                      viewModel.logCall(
+                        peerId = peer.userId,
+                        peerName = peer.displayName,
+                        peerAvatarUrl = peer.avatarUrl,
+                        callType = callType,
+                      )
+                    },
+                  )
+                }
+              }
+            }
+            BottomNavDestination.PEOPLE -> {
+              PeopleDirectoryView(
+                profilesState = profilesState,
+                currentUserId = viewModel.currentUserId,
+                searchQuery = searchQuery,
+                onStartChat = { peer -> viewModel.startDirectChat(peer) },
+                onReportUser = { peer ->
+                  reportTarget =
+                    ReportTarget(
+                      userId = peer.userId,
+                      displayName = peer.displayName,
+                      username = peer.username,
+                      roomId = null,
+                    )
+                },
+              )
+            }
+            BottomNavDestination.SETTINGS,
+            BottomNavDestination.PROFILE -> {
+              ProfileSettingsScreen(
+                myProfile = myProfile,
+                privateSettingsState = privateSettingsState,
+                fallbackName = fallbackName,
+                isExclusiveVerified =
+                  AdminConfig.hasExclusiveBlueTick(
+                    verified = myProfile?.verified == true,
+                    username = myProfile?.username,
+                    email = currentUserEmail,
+                  ),
+                isAdmin = isAdmin,
+                pendingModerationCount = pendingModerationCount,
+                hasActiveStory = myActiveStory != null,
+                onOpenActiveStory = {
+                  myActiveStory?.let { story ->
+                    viewingStoryId = story.id
+                    viewModel.incrementStoryView(story.id)
+                  }
+                },
+                isDarkTheme = isDarkTheme,
+                onToggleTheme = onToggleTheme,
+                onOpenAdminModeration = { viewModel.openAdminAlertsChat() },
+                onBack = { viewModel.selectBottomNav(BottomNavDestination.HOME) },
+                onSaveProfile = { name, username, bio, avatar, banner, dob ->
+                  viewModel.updateProfile(name, username, bio, avatar, banner, dob)
+                },
+                onSaveBanner = { bannerUrl -> viewModel.updateBanner(bannerUrl) },
+                onSaveDob = { dob -> viewModel.updateDateOfBirth(dob) },
+                onUpdateSecuritySettings = { fingerprint, passkey, appLock, pin, label ->
+                  viewModel.updateSecuritySettings(fingerprint, passkey, appLock, pin, label)
+                },
+                onLockNow = { viewModel.lockAppNow() },
+                onSignOut = onSignOut,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (showEditProfileDialog) {
+    EditProfileDialog(
+      profile = myProfile,
+      fallbackName = fallbackName,
+      onDismiss = { showEditProfileDialog = false },
+      onSave = { name, username, bio, avatar, banner, dob ->
+        viewModel.updateProfile(name, username, bio, avatar, banner, dob)
+      },
+    )
+  }
+
+  if (showNewGroupDialog) {
+    NewGroupDialog(
+      profiles = profilesList,
+      currentUserId = viewModel.currentUserId,
+      onDismiss = { showNewGroupDialog = false },
+      onCreate = { title, memberUids, isPublic ->
+        viewModel.createGroup(title, memberUids, isPublic)
+      },
+    )
+  }
+
+  if (showStoryCreatorDialog) {
+    StoryCreatorDialog(
+      defaultAuthorName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: fallbackName,
+      onDismiss = { showStoryCreatorDialog = false },
+      onPost = { authorName, caption, mood, mediaUri, mediaType, cropZoom ->
+        viewModel.postStory(
+          authorNameOverride = authorName,
+          caption = caption,
+          moodTag = mood,
+          mediaUri = mediaUri,
+          mediaType = mediaType,
+          cropZoom = cropZoom,
+        )
+      },
+    )
+  }
+
+  if (showUsernamePopup) {
+    GlassUsernamePopup(
+      isBusy = isActionBusy,
+      onDismiss = { showUsernamePopup = false },
+      onAddUsername = { username, note ->
+        viewModel.addUserByUsername(
+          username = username,
+          note = note,
+          onSuccessClose = { showUsernamePopup = false },
+        )
+      },
+    )
+  }
+
+  if (activeViewingStory != null) {
+    FullScreenStoryViewer(
+      story = activeViewingStory,
+      currentUserId = viewModel.currentUserId,
+      onClose = { viewingStoryId = null },
+      onDelete = { storyId -> viewModel.deleteStatus(storyId) },
+    )
+  }
+
+  if (showAdminModerationModal && isAdmin) {
+    AdminModerationModal(
+      currentUserId = viewModel.currentUserId,
+      currentUserEmail = currentUserEmail,
+      reportsState = moderationReportsState,
+      profiles = profilesList,
+      chatRooms = chatRoomsList,
+      isBusy = isActionBusy,
+      onDismiss = { showAdminModerationModal = false },
+      onIgnoreReport = { reportId -> viewModel.ignoreReport(reportId) },
+      onBanUser = { targetUid, reportId -> viewModel.banUser(targetUid, reportId) },
+      onRecoverUser = { targetUid, reportId -> viewModel.recoverUser(targetUid, reportId) },
+    )
+  }
+
+  reportTarget?.let { target ->
+    ReportModerationDialog(
+      targetDisplayName = target.displayName,
+      targetUsername = target.username,
+      isBusy = isActionBusy,
+      onDismiss = { reportTarget = null },
+      onSubmit = { reason ->
+        viewModel.submitReport(
+          targetUserId = target.userId,
+          targetDisplayName = target.displayName,
+          targetUsername = target.username,
+          roomId = target.roomId,
+          reason = reason,
+        )
+        reportTarget = null
+      },
+    )
+  }
+
+  compactPopupReport?.let { alert ->
+    val liveAlert = moderationReportsList.firstOrNull { it.id == alert.id } ?: alert
+    CompactAlertActionDialog(
+      report = liveAlert,
+      isTargetBanned = profilesById[liveAlert.targetUserId]?.banned == true,
+      isTargetSelf = liveAlert.targetUserId == viewModel.currentUserId,
+      isBusy = isActionBusy,
+      onDismiss = { compactPopupReport = null },
+      onIgnore = { viewModel.ignoreReport(liveAlert.id) },
+      onBan = { viewModel.banUser(liveAlert.targetUserId, liveAlert.id) },
+      onRecover = { viewModel.recoverUser(liveAlert.targetUserId, liveAlert.id) },
+    )
+  }
+
+  activeVoiceCall?.let { callSession ->
+    if (isCallMinimized) {
+      MinimizedCallBanner(
+        session = callSession,
+        currentUserId = viewModel.currentUserId,
+        onExpand = { isCallMinimized = false },
+        onEnd = { viewModel.endVoiceCall(it) },
+      )
+    } else {
+      VoiceCallOverlay(
+        session = callSession,
+        currentUserId = viewModel.currentUserId,
+        isDarkTheme = isDarkTheme,
+        availablePeers = profilesList,
+        onAccept = { viewModel.acceptVoiceCall(it) },
+        onDecline = { viewModel.declineVoiceCall(it) },
+        onEnd = { viewModel.endVoiceCall(it) },
+        onToggleMute = { viewModel.toggleVoiceCallMute(it) },
+        onToggleSpeaker = { viewModel.toggleVoiceCallSpeaker(it) },
+        onMinimize = { isCallMinimized = true },
+        onToggleTheme = onToggleTheme,
+        onNotify = { msg -> viewModel.showFeedback(msg) },
+      )
+    }
+  }
+
+  val privateSettings = (privateSettingsState as? UiState.Success)?.data
+  if (privateSettings?.appLockEnabled == true && !isAppUnlockedThisSession) {
+    AppLockOverlay(
+      expectedPin = privateSettings.appLockPin ?: "1234",
+      fingerprintEnabled = privateSettings.fingerprintLockEnabled,
+      onUnlock = { viewModel.unlockAppSession() },
+      onSignOut = onSignOut,
+    )
+  }
+}
+
+@Composable
+private fun RoomsFeedContent(
+  roomsState: UiState<List<ChatRoom>>,
+  stories: List<StatusUpdate>,
+  selectedTab: FeedFilterTab,
+  currentUserId: String,
+  profilesById: Map<String, PublicProfile>,
+  searchQuery: String,
+  isAdmin: Boolean,
+  pendingModerationCount: Int,
+  latestModerationReport: ModerationReport?,
+  onOpenAdminAlertsChat: () -> Unit,
+  onQuickActionReport: (ModerationReport) -> Unit,
+  onOpenRoom: (ChatRoom) -> Unit,
+  onAddStoryClick: () -> Unit,
+  onStoryClick: (StatusUpdate) -> Unit,
+) {
+  Column(modifier = Modifier.fillMaxSize()) {
+    if (selectedTab == FeedFilterTab.CHATS) {
+      StoriesStrip(
+        stories = stories,
+        onAddStoryClick = onAddStoryClick,
+        onStoryClick = onStoryClick,
+      )
+    }
+
+    when (roomsState) {
+      is UiState.Loading -> CenteredProgress(Modifier.weight(1f))
+      is UiState.Error -> CenteredError(roomsState.message, Modifier.weight(1f))
+      is UiState.Success -> {
+        val filteredRooms =
+          roomsState.data
+            .filter { room ->
+              when (selectedTab) {
+                FeedFilterTab.GROUPS ->
+                  room.type == ChatRoom.TYPE_GROUP || room.type == ChatRoom.TYPE_GLOBAL
+                else -> true
+              }
+            }
+            .filter { room ->
+              if (searchQuery.isBlank()) true
+              else {
+                val (title, _) = resolveRoomDisplay(room, currentUserId, profilesById)
+                title.contains(searchQuery, ignoreCase = true) ||
+                  (room.lastMessageText?.contains(searchQuery, ignoreCase = true) == true)
+              }
+            }
+
+        val showAdminAlertsCard =
+          isAdmin &&
+            selectedTab == FeedFilterTab.CHATS &&
+            (searchQuery.isBlank() ||
+              "Admin Moderation Alerts".contains(searchQuery, ignoreCase = true))
+
+        if (filteredRooms.isEmpty() && !showAdminAlertsCard) {
+          EmptyFeedState(
+            title = stringResource(R.string.empty_chats_title),
+            subtitle = "Tap the blue pencil button to add someone by @username or tap + to post a story",
+            modifier = Modifier.weight(1f),
+          )
+        } else {
+          LazyColumn(
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat_rooms_list"),
+          ) {
+            if (showAdminAlertsCard) {
+              item(key = ChatRoom.ADMIN_ALERTS_ROOM_ID) {
+                AdminModerationAlertsChatCard(
+                  pendingCount = pendingModerationCount,
+                  latestReport = latestModerationReport,
+                  onOpenChat = onOpenAdminAlertsChat,
+                  onQuickAction = { report -> onQuickActionReport(report) },
+                )
+              }
+            }
+
+            items(filteredRooms, key = { it.id }) { room ->
+              val (displayTitle, displayAvatar) =
+                resolveRoomDisplay(room, currentUserId, profilesById)
+              val otherUid =
+                if (room.type == ChatRoom.TYPE_DIRECT) {
+                  room.memberUids.firstOrNull { it != currentUserId }
+                } else null
+              val peerProfile = otherUid?.let { profilesById[it] }
+              val myProfileBanned = profilesById[currentUserId]?.banned == true
+              val isRoomBanned =
+                myProfileBanned ||
+                  (room.type == ChatRoom.TYPE_DIRECT && peerProfile?.banned == true) ||
+                  (room.type == ChatRoom.TYPE_GROUP && profilesById[room.createdBy]?.banned == true)
+              val isPeerVerified =
+                room.type == ChatRoom.TYPE_DIRECT &&
+                  peerProfile != null &&
+                  AdminConfig.hasExclusiveBlueTick(
+                    verified = peerProfile.verified,
+                    username = peerProfile.username,
+                  )
+              val isOnline =
+                if (otherUid != null) peerProfile?.online == true else true
+              val preview =
+                room.lastMessageText?.takeIf { it.isNotBlank() } ?: "Tap to start chatting..."
+              val badge =
+                when {
+                  isRoomBanned -> "Banned"
+                  room.type == ChatRoom.TYPE_GLOBAL -> "Live"
+                  room.type == ChatRoom.TYPE_GROUP -> "${room.memberUids.size}"
+                  else -> null
+                }
+
+              ChatRoomCard(
+                title = displayTitle,
+                lastMessage = preview,
+                timestampLabel = formatChatTimestamp(room.lastMessageAt ?: room.updatedAt),
+                avatarUrl = displayAvatar,
+                isOnline = isOnline,
+                isGroup = room.type != ChatRoom.TYPE_DIRECT,
+                isVerified = isPeerVerified,
+                isBanned = isRoomBanned,
+                hasActiveStory = otherUid != null && stories.any { it.userId == otherUid },
+                badgeText = badge,
+                onClick = { onOpenRoom(room) },
+                modifier = Modifier.testTag("room_card_${room.id}"),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AdminModerationAlertsChatCard(
+  pendingCount: Int,
+  latestReport: ModerationReport?,
+  onOpenChat: () -> Unit,
+  onQuickAction: (ModerationReport) -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(20.dp),
+    color = if (pendingCount > 0) Color(0xFFFFFBEB) else SoftBlueTint,
+    border =
+      BorderStroke(
+        1.dp,
+        if (pendingCount > 0) Color(0xFFF59E0B) else PaleBlueBorder,
+      ),
+    modifier =
+      Modifier.fillMaxWidth()
+        .clip(RoundedCornerShape(20.dp))
+        .clickable(onClick = onOpenChat)
+        .testTag("admin_moderation_alerts_chat_row"),
+  ) {
+    Row(
+      modifier = Modifier.padding(14.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Surface(
+        shape = CircleShape,
+        color = PrimaryBlue,
+        modifier = Modifier.size(48.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Filled.NotificationsActive,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(24.dp),
+          )
+        }
+      }
+      Spacer(modifier = Modifier.width(12.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(
+            text = "Admin Moderation Alerts",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = DeepPlum,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+          )
+          if (pendingCount > 0) {
+            Surface(shape = CircleShape, color = Color(0xFFDC2626)) {
+              Text(
+                text = pendingCount.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+              )
+            }
+          }
+        }
+        Text(
+          text =
+            latestReport?.let {
+              "${it.reporterName} reported ${it.targetDisplayName}: ${it.reason}"
+            } ?: "Private moderation inbox for ${AdminConfig.ADMIN_EMAIL}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MutedSlate,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      if (latestReport != null && latestReport.status == ModerationReport.STATUS_PENDING) {
+        TextButton(
+          onClick = { onQuickAction(latestReport) },
+          modifier = Modifier.testTag("admin_alert_quick_popup_button"),
+        ) {
+          Text("Actions", fontWeight = FontWeight.Bold, color = Color(0xFFDC2626))
+        }
+      }
+    }
+  }
+}
+
+private fun resolveRoomDisplay(
+  room: ChatRoom,
+  currentUserId: String,
+  profilesById: Map<String, PublicProfile>,
+): Pair<String, String?> {
+  if (room.type == ChatRoom.TYPE_DIRECT) {
+    val otherUid = room.memberUids.firstOrNull { it != currentUserId }
+    val peer = otherUid?.let { profilesById[it] }
+    if (peer != null) {
+      return peer.displayName to peer.avatarUrl
+    }
+  }
+  return room.title to room.avatarUrl
+}
+
+@Composable
+private fun MinimizedCallBanner(
+  session: VoiceCallSession,
+  currentUserId: String,
+  onExpand: () -> Unit,
+  onEnd: (String) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val peerName = if (session.callerUid == currentUserId) session.calleeName else session.callerName
+  val statusLabel =
+    if (session.status == VoiceCallSession.STATUS_CONNECTED) "Connected • Tap to return"
+    else "Calling • Tap to return"
+
+  Surface(
+    color = Color(0xFF00A884),
+    shadowElevation = 6.dp,
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .statusBarsPadding()
+        .padding(horizontal = 12.dp, vertical = 8.dp)
+        .clip(RoundedCornerShape(16.dp))
+        .clickable(onClick = onExpand)
+        .testTag("minimized_call_banner"),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.weight(1f),
+      ) {
+        Icon(
+          imageVector = Icons.Filled.Call,
+          contentDescription = null,
+          tint = Color.White,
+          modifier = Modifier.size(20.dp),
+        )
+        Column {
+          Text(
+            text = peerName,
+            style = MaterialTheme.typography.titleSmall,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = statusLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.9f),
+          )
+        }
+      }
+      IconButton(
+        onClick = { onEnd(session.id) },
+        modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFFE53935)),
+      ) {
+        Icon(
+          imageVector = Icons.Filled.CallEnd,
+          contentDescription = "End Call",
+          tint = Color.White,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+    }
+  }
+}

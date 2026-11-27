@@ -1,0 +1,559 @@
+{
+  "entities": {
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Owner-only user settings, permission states, and private PII (email).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID matching the document ID."
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional user email address stored strictly in owner-only document."
+        },
+        "notificationsEnabled": {
+          "type": "boolean",
+          "description": "Whether push/local notifications preference is enabled."
+        },
+        "cameraPermissionEnabled": {
+          "type": "boolean",
+          "description": "Whether user has enabled camera access."
+        },
+        "micPermissionEnabled": {
+          "type": "boolean",
+          "description": "Whether user has enabled microphone access."
+        },
+        "fingerprintLockEnabled": {
+          "type": "boolean",
+          "description": "Whether fingerprint unlock is enabled for App Lock."
+        },
+        "passkeyEnabled": {
+          "type": "boolean",
+          "description": "Whether passkey preference is enabled."
+        },
+        "appLockEnabled": {
+          "type": "boolean",
+          "description": "Whether App Lock screen is enabled on app open."
+        },
+        "appLockPin": {
+          "type": "string",
+          "description": "Optional user-configured App Lock PIN."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "notificationsEnabled",
+        "cameraPermissionEnabled",
+        "micPermissionEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Publicly discoverable chat profile containing display name, handle, avatar, and online indicator (no PII).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID matching document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public display name shown in chat list."
+        },
+        "username": {
+          "type": "string",
+          "description": "Chat handle / username."
+        },
+        "usernameVersion": {
+          "type": "integer",
+          "description": "Monotonic version incremented whenever username changes so users switching away and back can be re-added."
+        },
+        "bio": {
+          "type": "string",
+          "description": "Optional short status bio."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "Optional profile image URL or preset token."
+        },
+        "bannerUrl": {
+          "type": "string",
+          "description": "Optional profile banner image URL."
+        },
+        "dateOfBirth": {
+          "type": "string",
+          "description": "Optional user date of birth display string."
+        },
+        "verified": {
+          "type": "boolean",
+          "description": "Exclusive Blue Tick badge granted solely to the admin account."
+        },
+        "banned": {
+          "type": "boolean",
+          "description": "Whether the user account is banned by admin moderation."
+        },
+        "online": {
+          "type": "boolean",
+          "description": "Online presence flag."
+        },
+        "discoverable": {
+          "type": "boolean",
+          "description": "Opt-in flag allowing discovery in People directory."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last activity."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "username",
+        "online",
+        "discoverable",
+        "lastSeenAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "A direct, group, or global community chat room.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["DIRECT", "GROUP", "GLOBAL"],
+          "description": "Room category."
+        },
+        "title": {
+          "type": "string",
+          "description": "Room display title."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "Optional room avatar URL."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the creator."
+        },
+        "memberUids": {
+          "type": "string",
+          "description": "Bounded list of member UIDs (serialized as Firestore array)."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["PUBLIC", "PRIVATE"],
+          "description": "PUBLIC for global/open community rooms, PRIVATE for direct and private group chats."
+        },
+        "addedHandles": {
+          "type": "object",
+          "description": "Map of member UID to username#version snapshot at the time they added this chat."
+        },
+        "lastMessageText": {
+          "type": "string",
+          "description": "Preview of the latest message."
+        },
+        "lastMessageSenderName": {
+          "type": "string",
+          "description": "Display name of latest message sender."
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest message."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "type",
+        "title",
+        "createdBy",
+        "memberUids",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A real-time message inside a chat room supporting full CRUD.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent chat room ID."
+        },
+        "senderId": {
+          "type": "string",
+          "description": "Sender Firebase UID."
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Sender display name."
+        },
+        "senderAvatarUrl": {
+          "type": "string",
+          "description": "Optional sender avatar URL."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body text."
+        },
+        "messageType": {
+          "type": "string",
+          "enum": ["TEXT", "PHOTO_NOTE", "VOICE"],
+          "description": "Message type."
+        },
+        "audioBase64": {
+          "type": "string",
+          "description": "Optional Base64-encoded AAC/MPEG4 audio clip for VOICE messages."
+        },
+        "audioDurationMs": {
+          "type": "integer",
+          "description": "Optional duration in milliseconds for VOICE messages."
+        },
+        "replyToMessageId": {
+          "type": "string",
+          "description": "Optional ID of the message being replied to."
+        },
+        "replyToSenderName": {
+          "type": "string",
+          "description": "Optional sender display name of the quoted message."
+        },
+        "replyToText": {
+          "type": "string",
+          "description": "Optional preview text of the quoted message."
+        },
+        "replyToMessageType": {
+          "type": "string",
+          "enum": ["TEXT", "PHOTO_NOTE", "VOICE"],
+          "description": "Optional type of the quoted message."
+        },
+        "edited": {
+          "type": "boolean",
+          "description": "Whether the message text has been edited by the sender."
+        },
+        "roomVisibility": {
+          "type": "string",
+          "enum": ["PUBLIC", "PRIVATE"],
+          "description": "Denormalized visibility from parent room for fast rule checks."
+        },
+        "memberUids": {
+          "type": "string",
+          "description": "Denormalized member UIDs list from parent room."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when sent."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last edited."
+        }
+      },
+      "required": [
+        "roomId",
+        "senderId",
+        "senderName",
+        "text",
+        "messageType",
+        "edited",
+        "roomVisibility",
+        "memberUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StatusUpdate": {
+      "title": "StatusUpdate",
+      "description": "A public story / status update posted by a user with optional media zoom and view counter.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Author Firebase UID."
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Author display name."
+        },
+        "authorAvatarUrl": {
+          "type": "string",
+          "description": "Optional author avatar URL."
+        },
+        "caption": {
+          "type": "string",
+          "description": "Status message text."
+        },
+        "moodTag": {
+          "type": "string",
+          "description": "Optional short mood label."
+        },
+        "mediaUri": {
+          "type": "string",
+          "description": "Optional selected media URI."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["NONE", "IMAGE", "VIDEO"],
+          "description": "Media type."
+        },
+        "cropZoom": {
+          "type": "number",
+          "description": "Story crop/zoom factor between 1.0 and 2.5."
+        },
+        "viewCount": {
+          "type": "integer",
+          "description": "Number of story views."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["PUBLIC"],
+          "description": "Status visibility."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when posted."
+        }
+      },
+      "required": [
+        "userId",
+        "authorName",
+        "caption",
+        "mediaType",
+        "cropZoom",
+        "viewCount",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "CallLog": {
+      "title": "CallLog",
+      "description": "A user-owned voice or video call log entry.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching parent path."
+        },
+        "peerId": {
+          "type": "string",
+          "description": "Peer user ID or room ID."
+        },
+        "peerName": {
+          "type": "string",
+          "description": "Peer display name."
+        },
+        "peerAvatarUrl": {
+          "type": "string",
+          "description": "Optional peer avatar URL."
+        },
+        "callType": {
+          "type": "string",
+          "enum": ["VOICE", "VIDEO"],
+          "description": "Call type."
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["OUTGOING", "INCOMING"],
+          "description": "Call direction."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Call duration in seconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of call."
+        }
+      },
+      "required": [
+        "userId",
+        "peerId",
+        "peerName",
+        "callType",
+        "direction",
+        "durationSeconds",
+        "createdAt"
+      ]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "User-submitted report routed exclusively to the admin moderation alerts.",
+      "type": "object",
+      "properties": {
+        "reporterUid": {
+          "type": "string",
+          "description": "UID of the reporting user."
+        },
+        "reporterName": {
+          "type": "string",
+          "description": "Display name of the reporting user."
+        },
+        "reporterUsername": {
+          "type": "string",
+          "description": "Optional username of the reporting user."
+        },
+        "targetUserId": {
+          "type": "string",
+          "description": "UID of the reported user."
+        },
+        "targetDisplayName": {
+          "type": "string",
+          "description": "Display name of the reported user or chat."
+        },
+        "targetUsername": {
+          "type": "string",
+          "description": "Optional username of the reported user."
+        },
+        "roomId": {
+          "type": "string",
+          "description": "Optional chat room ID associated with the report."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Report description or reason."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "IGNORED", "BANNED", "RECOVERED"],
+          "description": "Current moderation review status."
+        },
+        "reviewedByEmail": {
+          "type": "string",
+          "description": "Admin email that acted on this report."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when report was submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when report status was last updated."
+        }
+      },
+      "required": [
+        "reporterUid",
+        "reporterName",
+        "targetUserId",
+        "targetDisplayName",
+        "reason",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VoiceCallSession": {
+      "title": "VoiceCallSession",
+      "description": "Real-time Firebase-synced voice call session between two participants.",
+      "type": "object",
+      "properties": {
+        "callerUid": { "type": "string" },
+        "callerName": { "type": "string" },
+        "callerAvatarUrl": { "type": "string" },
+        "calleeUid": { "type": "string" },
+        "calleeName": { "type": "string" },
+        "calleeAvatarUrl": { "type": "string" },
+        "roomId": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["RINGING", "CONNECTED", "DECLINED", "ENDED"]
+        },
+        "callerMuted": { "type": "boolean" },
+        "calleeMuted": { "type": "boolean" },
+        "speakerOn": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "callerUid",
+        "callerName",
+        "calleeUid",
+        "calleeName",
+        "roomId",
+        "status",
+        "callerMuted",
+        "calleeMuted",
+        "speakerOn",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only private user settings and email PII."
+    },
+    "/public_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public chat directory profiles (no PII)."
+    },
+    "/chat_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/ChatRoom" },
+      "description": "Direct, group, and global community chat rooms."
+    },
+    "/chat_rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Real-time messages inside a chat room."
+    },
+    "/statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/StatusUpdate" },
+      "description": "Public community stories and status updates."
+    },
+    "/users/{userId}/call_logs/{callId}": {
+      "schema": { "$ref": "#/entities/CallLog" },
+      "description": "User-owned call history records."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Moderation reports readable and manageable solely by ayazbugti100@gmail.com."
+    },
+    "/voice_calls/{callId}": {
+      "schema": { "$ref": "#/entities/VoiceCallSession" },
+      "description": "Real-time Firebase-synced voice call signaling and mute/speaker state."
+    }
+  }
+}

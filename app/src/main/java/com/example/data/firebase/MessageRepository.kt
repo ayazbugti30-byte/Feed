@@ -1,0 +1,297 @@
+package com.example.data.firebase
+
+import android.content.Context
+import com.example.R
+import com.example.data.model.ChatMessage
+import com.example.data.model.ChatRoom
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.tasks.await
+
+/**
+ * Repository leveraging Firestore collections for real-time message streaming via callbackFlow
+ * and CRUD operations including adding new message documents.
+ */
+class MessageRepository(
+  private val db: FirebaseFirestore,
+  private val auth: FirebaseAuth = Firebase.auth,
+) {
+  constructor(
+    context: Context
+  ) : this(
+    FirebaseFirestore.getInstance(
+      context.applicationContext.getString(R.string.firestore_database_id)
+    )
+  )
+
+  private fun requireUserId(): String {
+    return auth.currentUser?.uid
+      ?: throw IllegalStateException("User must be signed in with Google before accessing messages.")
+  }
+
+  private fun extractRoomId(collectionPath: String): String {
+    val segments = collectionPath.trim('/').split('/')
+    require(segments.size == 3 && segments[0] == "chat_rooms" && segments[2] == "messages") {
+      "Messages collectionPath must target chat_rooms/{roomId}/messages."
+    }
+    return segments[1]
+  }
+
+  fun observeMessages(
+    collectionPath: String,
+    roomVisibility: String,
+    userId: String,
+  ): Flow<List<ChatMessage>> = callbackFlow {
+    val uid = requireUserId()
+    check(uid == userId) { "Refusing cross-user message stream observation." }
+    extractRoomId(collectionPath)
+
+    val collectionRef = db.collection(collectionPath)
+    val query =
+      if (roomVisibility == ChatRoom.VISIBILITY_PUBLIC) {
+        collectionRef.whereEqualTo("roomVisibility", ChatRoom.VISIBILITY_PUBLIC)
+      } else {
+        collectionRef.whereArrayContains("memberUids", userId)
+      }
+
+    val registration =
+      query.addSnapshotListener { snapshot, error ->
+        if (error != null) {
+          logStreamErrorIfActive(error, OperationType.LIST, collectionPath, uid)
+          close(error)
+          return@addSnapshotListener
+        }
+        val list =
+          snapshot
+            ?.toObjects(
+              ChatMessage::class.java,
+              DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )
+            ?.sortedBy { (it.createdAt ?: Timestamp(Long.MAX_VALUE / 1000, 0)).toDate().time }
+            .orEmpty()
+        trySend(list)
+      }
+
+    awaitClose { registration.remove() }
+  }
+
+  suspend fun addMessage(
+    collectionPath: String,
+    roomVisibility: String,
+    memberUids: List<String>,
+    senderName: String,
+    senderAvatarUrl: String?,
+    text: String,
+    messageType: String = ChatMessage.TYPE_TEXT,
+    audioBase64: String? = null,
+    audioDurationMs: Long? = null,
+    replyToMessageId: String? = null,
+    replyToSenderName: String? = null,
+    replyToText: String? = null,
+    replyToMessageType: String? = null,
+  ): Result<String> =
+    sendMessage(
+      collectionPath = collectionPath,
+      roomVisibility = roomVisibility,
+      memberUids = memberUids,
+      senderName = senderName,
+      senderAvatarUrl = senderAvatarUrl,
+      text = text,
+      messageType = messageType,
+      audioBase64 = audioBase64,
+      audioDurationMs = audioDurationMs,
+      replyToMessageId = replyToMessageId,
+      replyToSenderName = replyToSenderName,
+      replyToText = replyToText,
+      replyToMessageType = replyToMessageType,
+    )
+
+  suspend fun sendMessage(
+    collectionPath: String,
+    roomVisibility: String,
+    memberUids: List<String>,
+    senderName: String,
+    senderAvatarUrl: String?,
+    text: String,
+    messageType: String = ChatMessage.TYPE_TEXT,
+    audioBase64: String? = null,
+    audioDurationMs: Long? = null,
+    replyToMessageId: String? = null,
+    replyToSenderName: String? = null,
+    replyToText: String? = null,
+    replyToMessageType: String? = null,
+  ): Result<String> {
+    var path = collectionPath
+    return try {
+      val uid = requireUserId()
+      val roomId = extractRoomId(collectionPath)
+      val cleanText = text.trim().take(1000)
+      require(cleanText.isNotEmpty()) { "Message text cannot be empty." }
+      val cleanSenderName = senderName.trim().take(50).ifEmpty { "Chat User" }
+      val safeMembers = memberUids.ifEmpty { listOf(uid) }.take(50)
+      val cleanAudio = audioBase64?.trim()?.take(160_000)?.takeIf { it.isNotEmpty() }
+      val cleanDuration = audioDurationMs?.coerceIn(0L, 60_000L)
+      val cleanReplyId = replyToMessageId?.trim()?.take(128)?.takeIf { it.isNotEmpty() }
+      val cleanReplySender = replyToSenderName?.trim()?.take(50)?.takeIf { it.isNotEmpty() }
+      val cleanReplyText = replyToText?.trim()?.take(300)?.takeIf { it.isNotEmpty() }
+      val cleanReplyType =
+        replyToMessageType?.takeIf {
+          it == ChatMessage.TYPE_TEXT ||
+            it == ChatMessage.TYPE_PHOTO_NOTE ||
+            it == ChatMessage.TYPE_VOICE
+        }
+
+      val payload =
+        mapOf(
+            "roomId" to roomId,
+            "senderId" to uid,
+            "senderName" to cleanSenderName,
+            "senderAvatarUrl" to senderAvatarUrl?.trim()?.take(120_000)?.takeIf { it.isNotEmpty() },
+            "text" to cleanText,
+            "messageType" to messageType,
+            "audioBase64" to cleanAudio,
+            "audioDurationMs" to cleanDuration,
+            "replyToMessageId" to cleanReplyId,
+            "replyToSenderName" to cleanReplySender,
+            "replyToText" to cleanReplyText,
+            "replyToMessageType" to cleanReplyType,
+            "edited" to false,
+            "roomVisibility" to roomVisibility,
+            "memberUids" to safeMembers,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+          .filterValues { it != null }
+
+      val docRef = db.collection(collectionPath).add(payload).await()
+      path = docRef.path
+
+      db.collection("chat_rooms")
+        .document(roomId)
+        .update(
+          mapOf(
+            "lastMessageText" to cleanText.take(500),
+            "lastMessageSenderName" to cleanSenderName,
+            "lastMessageAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+
+      Result.success(docRef.id)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateMessage(
+    collectionPath: String,
+    messageId: String,
+    newText: String,
+  ): Result<Unit> {
+    val path = "${collectionPath.trimEnd('/')}/$messageId"
+    return try {
+      requireUserId()
+      extractRoomId(collectionPath)
+      require(messageId.isNotBlank()) { "Message ID is required." }
+      val cleanText = newText.trim().take(1000)
+      require(cleanText.isNotEmpty()) { "Updated message text cannot be empty." }
+
+      db.collection(collectionPath)
+        .document(messageId)
+        .update(
+          mapOf(
+            "text" to cleanText,
+            "edited" to true,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun deleteMessage(
+    collectionPath: String,
+    messageId: String,
+  ): Result<Unit> {
+    val path = "${collectionPath.trimEnd('/')}/$messageId"
+    return try {
+      val uid = requireUserId()
+      val roomId = extractRoomId(collectionPath)
+      require(messageId.isNotBlank()) { "Message ID is required." }
+      db.collection(collectionPath).document(messageId).delete().await()
+
+      // Refresh room last message preview cleanly if readable
+      runCatching {
+        val roomRef = db.collection("chat_rooms").document(roomId)
+        val roomSnap = roomRef.get().await()
+        val visibility = roomSnap.getString("visibility") ?: ChatRoom.VISIBILITY_PRIVATE
+        val query =
+          if (visibility == ChatRoom.VISIBILITY_PUBLIC) {
+            db.collection(collectionPath).whereEqualTo("roomVisibility", ChatRoom.VISIBILITY_PUBLIC)
+          } else {
+            db.collection(collectionPath).whereArrayContains("memberUids", uid)
+          }
+        val latest =
+          query
+            .get()
+            .await()
+            .toObjects(
+              ChatMessage::class.java,
+              DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )
+            .maxByOrNull { (it.createdAt ?: Timestamp(0, 0)).toDate().time }
+        roomRef
+          .update(
+            mapOf(
+              "lastMessageText" to (latest?.text?.take(500) ?: "Message deleted"),
+              "lastMessageSenderName" to (latest?.senderName?.take(60) ?: "Chat Feed"),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, path)
+      Result.failure(e)
+    }
+  }
+
+  private fun logStreamErrorIfActive(
+    error: Throwable,
+    operationType: OperationType,
+    path: String,
+    uid: String,
+  ) {
+    val firestoreError =
+      generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+    if (firestoreError == null && error is CancellationException) return
+    if (auth.currentUser?.uid == uid) {
+      handleFirestoreError(firestoreError ?: error, operationType, path)
+    }
+  }
+}

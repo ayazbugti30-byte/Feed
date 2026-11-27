@@ -1,0 +1,1215 @@
+package com.example.data.firebase
+
+import android.content.Context
+import com.example.R
+import com.example.data.model.AdminConfig
+import com.example.data.model.CallLog
+import com.example.data.model.ChatRoom
+import com.example.data.model.ModerationReport
+import com.example.data.model.PublicProfile
+import com.example.data.model.StatusUpdate
+import com.example.data.model.UserPrivate
+import com.example.data.model.VoiceCallSession
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class ChatRepository(
+  private val db: FirebaseFirestore,
+  private val auth: FirebaseAuth = Firebase.auth,
+) {
+  constructor(
+    context: Context
+  ) : this(
+    FirebaseFirestore.getInstance(
+      context.applicationContext.getString(R.string.firestore_database_id)
+    )
+  )
+
+  private fun requireUserId(): String {
+    return auth.currentUser?.uid
+      ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+  }
+
+  private fun sanitizeIdSegment(raw: String): String =
+    raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(50)
+
+  suspend fun ensureUserBootstrap(firebaseUser: FirebaseUser): Result<Unit> {
+    val uid = firebaseUser.uid
+    return try {
+      val checkedUid = requireUserId()
+      check(checkedUid == uid) { "Signed-in user mismatch during bootstrap." }
+
+      val userPrivateRef = db.collection("users").document(uid)
+      val privateSnap = userPrivateRef.get().await()
+      if (!privateSnap.exists()) {
+        val email = firebaseUser.email?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+        val payload =
+          mapOf(
+              "userId" to uid,
+              "email" to email,
+              "notificationsEnabled" to false,
+              "cameraPermissionEnabled" to false,
+              "micPermissionEnabled" to false,
+              "createdAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            .filterValues { it != null }
+        userPrivateRef.set(payload).await()
+      }
+
+      val isAdmin = AdminConfig.isAdminEmail(firebaseUser.email)
+      val profileRef = db.collection("public_profiles").document(uid)
+      val profileSnap = profileRef.get().await()
+      if (!profileSnap.exists()) {
+        val rawName =
+          firebaseUser.displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: firebaseUser.email?.substringBefore("@")?.takeIf { it.isNotEmpty() }
+            ?: "Chat User"
+        val displayName = rawName.take(50)
+        val rawHandle =
+          (firebaseUser.email?.substringBefore("@") ?: rawName)
+            .lowercase()
+            .replace(Regex("[^a-z0-9_]"), "_")
+            .trim('_')
+            .ifEmpty { "user_${uid.take(6)}" }
+            .take(30)
+        val safeHandle =
+          if (!isAdmin && rawHandle.equals(AdminConfig.ADMIN_HANDLE, ignoreCase = true)) {
+            "${rawHandle}_${uid.take(4)}".take(30)
+          } else {
+            rawHandle
+          }
+        val avatarUrl = firebaseUser.photoUrl?.toString()?.take(120_000)
+        val profilePayload =
+          mapOf(
+              "userId" to uid,
+              "displayName" to displayName,
+              "username" to safeHandle,
+              "usernameVersion" to 1L,
+              "bio" to "Hey there! Using Chat Feed.",
+              "avatarUrl" to avatarUrl,
+              "verified" to isAdmin,
+              "banned" to false,
+              "online" to true,
+              "discoverable" to true,
+              "lastSeenAt" to FieldValue.serverTimestamp(),
+              "createdAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            .filterValues { it != null }
+        profileRef.set(profilePayload).await()
+      } else {
+        profileRef
+          .update(
+            mapOf(
+              "verified" to isAdmin,
+              "online" to true,
+              "lastSeenAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+
+      val globalRoomRef = db.collection("chat_rooms").document(ChatRoom.GLOBAL_ROOM_ID)
+      val globalSnap = globalRoomRef.get().await()
+      if (!globalSnap.exists()) {
+        val globalPayload =
+          mapOf(
+            "type" to ChatRoom.TYPE_GLOBAL,
+            "title" to "Global Community",
+            "createdBy" to uid,
+            "memberUids" to listOf(uid),
+            "visibility" to ChatRoom.VISIBILITY_PUBLIC,
+            "lastMessageText" to "Welcome to Chat Feed Blue Edition!",
+            "lastMessageSenderName" to "Chat Feed",
+            "lastMessageAt" to FieldValue.serverTimestamp(),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        globalRoomRef.set(globalPayload).await()
+      } else {
+        val existingRoom =
+          globalSnap.toObject(
+            ChatRoom::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        if (
+          existingRoom != null &&
+            uid !in existingRoom.memberUids &&
+            existingRoom.memberUids.size < 50
+        ) {
+          globalRoomRef
+            .update(
+              mapOf(
+                "memberUids" to FieldValue.arrayUnion(uid),
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            )
+            .await()
+        }
+      }
+
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, "bootstrap/$uid")
+      Result.failure(e)
+    }
+  }
+
+  suspend fun applyOnboardingProfile(
+    userId: String,
+    fullName: String?,
+    username: String?,
+    dateOfBirth: String?,
+    appLockPin: String?,
+  ): Result<String?> {
+    val path = "public_profiles/$userId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Session mismatch applying onboarding profile." }
+      var notice: String? = null
+
+      val cleanName = fullName?.trim()?.take(50)?.takeIf { it.isNotEmpty() }
+      val cleanDob = dateOfBirth?.trim()?.take(30)?.takeIf { it.isNotEmpty() }
+      val cleanHandle =
+        username
+          ?.trim()
+          ?.removePrefix("@")
+          ?.lowercase()
+          ?.replace(Regex("[^a-z0-9_]"), "_")
+          ?.trim('_')
+          ?.take(30)
+          ?.takeIf { it.isNotEmpty() }
+
+      val isAdmin = AdminConfig.isAdminEmail(auth.currentUser?.email)
+      val profileUpdates = mutableMapOf<String, Any>()
+      if (cleanName != null) {
+        profileUpdates["displayName"] = cleanName
+      }
+      if (cleanDob != null) {
+        profileUpdates["dateOfBirth"] = cleanDob
+      }
+      if (cleanHandle != null) {
+        if (!isAdmin && cleanHandle.equals(AdminConfig.ADMIN_HANDLE, ignoreCase = true)) {
+          notice = "@${AdminConfig.ADMIN_HANDLE} is reserved. Keeping your current handle."
+        } else {
+          val snap =
+            db.collection("public_profiles")
+              .whereEqualTo("discoverable", true)
+              .get()
+              .await()
+          val conflict =
+            snap
+              .toObjects(
+                PublicProfile::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+              )
+              .any { it.userId != uid && it.username.equals(cleanHandle, ignoreCase = true) }
+          if (conflict) {
+            notice = "@$cleanHandle is already taken. Keeping your current handle."
+          } else {
+            val currentSnap = db.collection("public_profiles").document(uid).get().await()
+            val currentProfile =
+              currentSnap.toObject(
+                PublicProfile::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+              )
+            val prevHandle = currentProfile?.username.orEmpty()
+            val prevVersion = currentProfile?.usernameVersion ?: 1L
+            profileUpdates["username"] = cleanHandle
+            if (!prevHandle.equals(cleanHandle, ignoreCase = true)) {
+              profileUpdates["usernameVersion"] = prevVersion + 1L
+            }
+          }
+        }
+      }
+
+      if (profileUpdates.isNotEmpty()) {
+        profileUpdates["verified"] = isAdmin
+        profileUpdates["updatedAt"] = FieldValue.serverTimestamp()
+        db.collection("public_profiles").document(uid).update(profileUpdates).await()
+      }
+
+      val cleanPin = appLockPin?.trim()?.take(32)?.takeIf { it.length >= 4 }
+      if (cleanPin != null) {
+        db.collection("users")
+          .document(uid)
+          .update(
+            mapOf(
+              "appLockEnabled" to true,
+              "appLockPin" to cleanPin,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+
+      Result.success(notice)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  fun observePublicProfiles(): Flow<List<PublicProfile>> = flow {
+    val uid = requireUserId()
+    val path = "public_profiles"
+    emitAll(
+      db.collection(path)
+        .whereEqualTo("discoverable", true)
+        .snapshots()
+        .map { snapshot ->
+          snapshot
+            .toObjects(
+              PublicProfile::class.java,
+              DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )
+            .sortedByDescending { it.online }
+        }
+        .catch { error ->
+          logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+          throw error
+        }
+    )
+  }
+
+  fun observePrivateSettings(userId: String): Flow<UserPrivate?> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Refusing cross-user private settings observation." }
+    val path = "users/$userId"
+    emitAll(
+      db.collection("users")
+        .document(userId)
+        .snapshots()
+        .map { snapshot ->
+          snapshot.toObject(
+            UserPrivate::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        }
+        .catch { error ->
+          logStreamErrorIfActive(error, OperationType.GET, path, uid)
+          throw error
+        }
+    )
+  }
+
+  fun observeChatRooms(userId: String): Flow<List<ChatRoom>> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Refusing cross-user room observation." }
+
+    val publicRoomsFlow =
+      db.collection("chat_rooms")
+        .whereEqualTo("visibility", ChatRoom.VISIBILITY_PUBLIC)
+        .snapshots()
+        .map { snap ->
+          snap.toObjects(ChatRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+
+    val memberRoomsFlow =
+      db.collection("chat_rooms")
+        .whereArrayContains("memberUids", userId)
+        .snapshots()
+        .map { snap ->
+          snap.toObjects(ChatRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+
+    emitAll(
+      combine(publicRoomsFlow, memberRoomsFlow) { publicRooms, memberRooms ->
+          (publicRooms + memberRooms)
+            .distinctBy { it.id }
+            .sortedByDescending {
+              (it.lastMessageAt ?: it.updatedAt ?: it.createdAt ?: Timestamp(0, 0)).toDate().time
+            }
+        }
+        .catch { error ->
+          logStreamErrorIfActive(error, OperationType.LIST, "chat_rooms", uid)
+          throw error
+        }
+    )
+  }
+
+  fun observeStatuses(): Flow<List<StatusUpdate>> = flow {
+    val uid = requireUserId()
+    val path = "statuses"
+    emitAll(
+      db.collection(path)
+        .whereEqualTo("visibility", ChatRoom.VISIBILITY_PUBLIC)
+        .snapshots()
+        .map { snapshot ->
+          snapshot
+            .toObjects(
+              StatusUpdate::class.java,
+              DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )
+            .sortedByDescending { (it.createdAt ?: Timestamp(0, 0)).toDate().time }
+        }
+        .catch { error ->
+          logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+          throw error
+        }
+    )
+  }
+
+  fun observeCallLogs(userId: String): Flow<List<CallLog>> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Refusing cross-user call log observation." }
+    val path = "users/$userId/call_logs"
+    emitAll(
+      db.collection("users")
+        .document(userId)
+        .collection("call_logs")
+        .snapshots()
+        .map { snapshot ->
+          snapshot
+            .toObjects(CallLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            .sortedByDescending { (it.createdAt ?: Timestamp(0, 0)).toDate().time }
+        }
+        .catch { error ->
+          logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+          throw error
+        }
+    )
+  }
+
+  suspend fun findProfileByUsername(query: String): Result<PublicProfile?> {
+    val path = "public_profiles"
+    return try {
+      val uid = requireUserId()
+      val normalized = query.trim().removePrefix("@").lowercase()
+      require(normalized.isNotEmpty()) { "Enter a username to search." }
+      val snap =
+        db.collection(path)
+          .whereEqualTo("discoverable", true)
+          .get()
+          .await()
+      val profiles =
+        snap.toObjects(
+          PublicProfile::class.java,
+          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+        )
+      val matched =
+        profiles.firstOrNull {
+          it.userId != uid &&
+            (it.username.equals(normalized, ignoreCase = true) ||
+              it.displayName.equals(query.trim(), ignoreCase = true))
+        }
+      Result.success(matched)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.LIST, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateProfile(
+    userId: String,
+    displayName: String,
+    username: String,
+    bio: String,
+    avatarUrl: String?,
+    bannerUrl: String? = null,
+    dateOfBirth: String? = null,
+  ): Result<Unit> {
+    val path = "public_profiles/$userId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cannot edit another user's profile." }
+      val isAdmin = AdminConfig.isAdminEmail(auth.currentUser?.email)
+      val cleanName = displayName.trim().take(50)
+      val cleanUsername =
+        username.trim().removePrefix("@").lowercase().replace(Regex("[^a-z0-9_]"), "_").trim('_').take(30)
+      require(cleanName.isNotEmpty()) { "Display name cannot be empty." }
+      require(cleanUsername.isNotEmpty()) { "Username cannot be empty." }
+      require(isAdmin || !cleanUsername.equals(AdminConfig.ADMIN_HANDLE, ignoreCase = true)) {
+        "Username @${AdminConfig.ADMIN_HANDLE} is reserved for the verified admin."
+      }
+      val cleanBio = bio.trim().take(160)
+      val cleanAvatar = avatarUrl?.trim()?.take(120_000)?.takeIf { it.isNotEmpty() }
+      val cleanBanner = bannerUrl?.trim()?.take(120_000)?.takeIf { it.isNotEmpty() }
+      val cleanDob = dateOfBirth?.trim()?.take(30)?.takeIf { it.isNotEmpty() }
+
+      val currentSnap = db.collection("public_profiles").document(uid).get().await()
+      val currentProfile =
+        currentSnap.toObject(
+          PublicProfile::class.java,
+          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+        )
+      val prevUsername = currentProfile?.username.orEmpty()
+      val prevVersion = (currentProfile?.usernameVersion ?: 1L).coerceAtLeast(1L)
+      val nextVersion =
+        if (prevUsername.isNotEmpty() && !prevUsername.equals(cleanUsername, ignoreCase = true)) {
+          prevVersion + 1L
+        } else {
+          prevVersion
+        }
+
+      val updates =
+        mutableMapOf<String, Any>(
+          "displayName" to cleanName,
+          "username" to cleanUsername,
+          "usernameVersion" to nextVersion,
+          "bio" to cleanBio,
+          "verified" to isAdmin,
+          "online" to true,
+          "discoverable" to true,
+          "lastSeenAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      if (cleanAvatar != null) {
+        updates["avatarUrl"] = cleanAvatar
+      }
+      if (cleanBanner != null) {
+        updates["bannerUrl"] = cleanBanner
+      }
+      if (cleanDob != null) {
+        updates["dateOfBirth"] = cleanDob
+      }
+      db.collection("public_profiles").document(uid).update(updates).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateBannerUrl(userId: String, bannerUrl: String): Result<Unit> {
+    val path = "public_profiles/$userId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cannot edit another user's banner." }
+      val cleanBanner = bannerUrl.trim().take(120_000)
+      require(cleanBanner.isNotEmpty()) { "Banner image cannot be empty." }
+      db.collection("public_profiles")
+        .document(uid)
+        .update(
+          mapOf(
+            "bannerUrl" to cleanBanner,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateDateOfBirth(userId: String, dob: String): Result<Unit> {
+    val path = "public_profiles/$userId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cannot edit another user's profile." }
+      val cleanDob = dob.trim().take(30)
+      require(cleanDob.isNotEmpty()) { "Date of birth cannot be empty." }
+      db.collection("public_profiles")
+        .document(uid)
+        .update(
+          mapOf(
+            "dateOfBirth" to cleanDob,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updatePermissionPreferences(
+    userId: String,
+    notificationsEnabled: Boolean,
+    cameraEnabled: Boolean,
+    micEnabled: Boolean,
+  ): Result<Unit> {
+    val path = "users/$userId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cannot update another user's preferences." }
+      db.collection("users")
+        .document(uid)
+        .update(
+          mapOf(
+            "notificationsEnabled" to notificationsEnabled,
+            "cameraPermissionEnabled" to cameraEnabled,
+            "micPermissionEnabled" to micEnabled,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateSecuritySettings(
+    userId: String,
+    fingerprintLockEnabled: Boolean,
+    passkeyEnabled: Boolean,
+    appLockEnabled: Boolean,
+    appLockPin: String?,
+  ): Result<Unit> {
+    val path = "users/$userId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cannot update another user's security settings." }
+      val updates =
+        mutableMapOf<String, Any>(
+          "fingerprintLockEnabled" to fingerprintLockEnabled,
+          "passkeyEnabled" to passkeyEnabled,
+          "appLockEnabled" to appLockEnabled,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      val cleanPin = appLockPin?.trim()?.take(32)?.takeIf { it.length >= 4 }
+      if (cleanPin != null) {
+        updates["appLockPin"] = cleanPin
+      }
+      db.collection("users").document(uid).update(updates).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun createOrOpenDirectRoom(
+    userId: String,
+    peer: PublicProfile,
+    initialNote: String? = null,
+    myProfile: PublicProfile? = null,
+    enforceDuplicateHandleCheck: Boolean = false,
+  ): Result<ChatRoom> {
+    val sorted = listOf(userId, peer.userId).sorted()
+    val roomId = "dm_${sanitizeIdSegment(sorted[0])}_${sanitizeIdSegment(sorted[1])}".take(120)
+    val path = "chat_rooms/$roomId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Session user changed." }
+      require(peer.userId.isNotBlank() && peer.userId != uid) {
+        "Select another user to chat with."
+      }
+
+      val peerToken = "${peer.username.lowercase()}#${peer.usernameVersion.coerceAtLeast(1L)}"
+      val myToken =
+        myProfile?.let {
+          "${it.username.lowercase()}#${it.usernameVersion.coerceAtLeast(1L)}"
+        } ?: ""
+
+      val roomRef = db.collection("chat_rooms").document(roomId)
+      val existingSnap =
+        db.collection("chat_rooms")
+          .whereArrayContains("memberUids", uid)
+          .get()
+          .await()
+          .documents
+          .firstOrNull { it.id == roomId }
+      if (existingSnap != null && existingSnap.exists()) {
+        val room =
+          existingSnap.toObject(
+            ChatRoom::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        if (room != null) {
+          if (enforceDuplicateHandleCheck) {
+            val recordedToken = room.addedHandles[uid]
+            if (recordedToken == peerToken || (recordedToken == null && peer.usernameVersion <= 1L)) {
+              return Result.failure(
+                IllegalStateException("@${peer.username} is already added in chat")
+              )
+            }
+            val updatedHandles = room.addedHandles + (uid to peerToken)
+            val reAddUpdates =
+              mutableMapOf<String, Any>(
+                "addedHandles" to updatedHandles,
+                "title" to peer.displayName.take(60).ifBlank { "Direct Chat" },
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            peer.avatarUrl?.take(120_000)?.let { reAddUpdates["avatarUrl"] = it }
+            initialNote?.trim()?.take(500)?.takeIf { it.isNotEmpty() }?.let { noteText ->
+              reAddUpdates["lastMessageText"] = noteText
+              reAddUpdates["lastMessageSenderName"] = "Chat Feed"
+              reAddUpdates["lastMessageAt"] = FieldValue.serverTimestamp()
+            }
+            roomRef.update(reAddUpdates).await()
+            val refreshed =
+              roomRef
+                .get()
+                .await()
+                .toObject(ChatRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: room.copy(addedHandles = updatedHandles, title = peer.displayName)
+            return Result.success(refreshed)
+          }
+          return Result.success(room)
+        }
+      }
+
+      val initialHandles =
+        buildMap {
+          put(uid, peerToken)
+          if (myToken.isNotBlank()) put(peer.userId, myToken)
+        }
+      val preview = initialNote?.trim()?.take(500)?.takeIf { it.isNotEmpty() } ?: "Say hello!"
+      val payload =
+        mapOf(
+            "type" to ChatRoom.TYPE_DIRECT,
+            "title" to peer.displayName.take(60).ifBlank { "Direct Chat" },
+            "avatarUrl" to peer.avatarUrl?.take(120_000),
+            "createdBy" to uid,
+            "memberUids" to sorted,
+            "visibility" to ChatRoom.VISIBILITY_PRIVATE,
+            "addedHandles" to initialHandles,
+            "lastMessageText" to preview,
+            "lastMessageSenderName" to "Chat Feed",
+            "lastMessageAt" to FieldValue.serverTimestamp(),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+          .filterValues { it != null }
+
+      roomRef.set(payload).await()
+      val created =
+        roomRef
+          .get()
+          .await()
+          .toObject(ChatRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          ?: ChatRoom(
+            id = roomId,
+            type = ChatRoom.TYPE_DIRECT,
+            title = peer.displayName,
+            avatarUrl = peer.avatarUrl,
+            createdBy = uid,
+            memberUids = sorted,
+            visibility = ChatRoom.VISIBILITY_PRIVATE,
+            addedHandles = initialHandles,
+          )
+      Result.success(created)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun createGroupRoom(
+    userId: String,
+    title: String,
+    memberUids: List<String>,
+    isPublicGroup: Boolean,
+  ): Result<ChatRoom> {
+    var path = "chat_rooms"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Session user changed." }
+      val cleanTitle = title.trim().take(60)
+      require(cleanTitle.isNotEmpty()) { "Group title cannot be empty." }
+      val finalMembers = (listOf(uid) + memberUids).distinct().take(50)
+      val visibility =
+        if (isPublicGroup) ChatRoom.VISIBILITY_PUBLIC else ChatRoom.VISIBILITY_PRIVATE
+
+      val roomRef = db.collection("chat_rooms").document()
+      path = roomRef.path
+
+      val payload =
+        mapOf(
+          "type" to ChatRoom.TYPE_GROUP,
+          "title" to cleanTitle,
+          "createdBy" to uid,
+          "memberUids" to finalMembers,
+          "visibility" to visibility,
+          "lastMessageText" to "Group created! Start chatting.",
+          "lastMessageSenderName" to "Chat Feed",
+          "lastMessageAt" to FieldValue.serverTimestamp(),
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      roomRef.set(payload).await()
+      val created =
+        roomRef
+          .get()
+          .await()
+          .toObject(ChatRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          ?: ChatRoom(
+            id = roomRef.id,
+            type = ChatRoom.TYPE_GROUP,
+            title = cleanTitle,
+            createdBy = uid,
+            memberUids = finalMembers,
+            visibility = visibility,
+          )
+      Result.success(created)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun postStatus(
+    userId: String,
+    authorName: String,
+    authorAvatarUrl: String?,
+    caption: String,
+    moodTag: String?,
+    mediaUri: String? = null,
+    mediaType: String = StatusUpdate.MEDIA_NONE,
+    cropZoom: Double = 1.0,
+  ): Result<Unit> {
+    var path = "statuses"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Session user changed." }
+      val cleanCaption = caption.trim().take(280)
+      require(cleanCaption.isNotEmpty()) { "Story caption cannot be empty." }
+      val cleanName = authorName.trim().take(50).ifEmpty { "Chat User" }
+      val cleanMood = moodTag?.trim()?.take(30)?.takeIf { it.isNotEmpty() }
+      val cleanMediaUri = mediaUri?.trim()?.take(120_000)?.takeIf { it.isNotEmpty() }
+      val safeZoom = cropZoom.coerceIn(1.0, 2.5)
+
+      val docRef = db.collection("statuses").document()
+      path = docRef.path
+      val payload =
+        mapOf(
+            "userId" to uid,
+            "authorName" to cleanName,
+            "authorAvatarUrl" to authorAvatarUrl?.trim()?.take(120_000)?.takeIf { it.isNotEmpty() },
+            "caption" to cleanCaption,
+            "moodTag" to cleanMood,
+            "mediaUri" to cleanMediaUri,
+            "mediaType" to mediaType,
+            "cropZoom" to safeZoom,
+            "viewCount" to 0L,
+            "visibility" to ChatRoom.VISIBILITY_PUBLIC,
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+          .filterValues { it != null }
+      docRef.set(payload).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun incrementStatusViewCount(statusId: String): Result<Unit> {
+    val path = "statuses/$statusId"
+    return try {
+      requireUserId()
+      require(statusId.isNotBlank())
+      db.collection("statuses")
+        .document(statusId)
+        .update("viewCount", FieldValue.increment(1))
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun deleteStatus(statusId: String): Result<Unit> {
+    val path = "statuses/$statusId"
+    return try {
+      requireUserId()
+      require(statusId.isNotBlank())
+      db.collection("statuses").document(statusId).delete().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun logCall(
+    userId: String,
+    peerId: String,
+    peerName: String,
+    peerAvatarUrl: String?,
+    callType: String,
+    durationSeconds: Long = 0L,
+  ): Result<Unit> {
+    var path = "users/$userId/call_logs"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Session user changed." }
+      val docRef = db.collection("users").document(uid).collection("call_logs").document()
+      path = docRef.path
+      val payload =
+        mapOf(
+            "userId" to uid,
+            "peerId" to peerId.take(128).ifBlank { "unknown" },
+            "peerName" to peerName.trim().take(50).ifBlank { "Contact" },
+            "peerAvatarUrl" to peerAvatarUrl?.trim()?.take(120_000)?.takeIf { it.isNotEmpty() },
+            "callType" to callType,
+            "direction" to CallLog.DIRECTION_OUTGOING,
+            "durationSeconds" to durationSeconds.coerceIn(0L, 86400L),
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+          .filterValues { it != null }
+      docRef.set(payload).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  fun observeModerationReports(): Flow<List<ModerationReport>> = flow {
+    val uid = requireUserId()
+    if (!AdminConfig.isAdminEmail(auth.currentUser?.email)) {
+      emit(emptyList())
+      return@flow
+    }
+    val path = "reports"
+    emitAll(
+      db.collection(path)
+        .snapshots()
+        .map { snapshot ->
+          snapshot
+            .toObjects(
+              ModerationReport::class.java,
+              DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )
+            .sortedByDescending { (it.updatedAt ?: it.createdAt ?: Timestamp(0, 0)).toDate().time }
+        }
+        .catch { error ->
+          logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+          throw error
+        }
+    )
+  }
+
+  suspend fun submitReport(
+    reporterName: String,
+    reporterUsername: String?,
+    targetUserId: String,
+    targetDisplayName: String,
+    targetUsername: String?,
+    roomId: String?,
+    reason: String,
+  ): Result<Unit> {
+    var path = "reports"
+    return try {
+      val uid = requireUserId()
+      require(targetUserId.isNotBlank() && targetUserId != uid) {
+        "Select another user or chat to report."
+      }
+      val cleanReason = reason.trim().take(400).ifEmpty { "Reported for policy violation" }
+      val docRef = db.collection("reports").document()
+      path = docRef.path
+      val payload =
+        mapOf(
+            "reporterUid" to uid,
+            "reporterName" to reporterName.trim().take(50).ifEmpty { "Chat User" },
+            "reporterUsername" to
+              reporterUsername?.trim()?.removePrefix("@")?.take(30)?.takeIf { it.isNotEmpty() },
+            "targetUserId" to targetUserId.trim().take(128),
+            "targetDisplayName" to targetDisplayName.trim().take(60).ifEmpty { "Reported User" },
+            "targetUsername" to
+              targetUsername?.trim()?.removePrefix("@")?.take(30)?.takeIf { it.isNotEmpty() },
+            "roomId" to roomId?.trim()?.take(128)?.takeIf { it.isNotEmpty() },
+            "reason" to cleanReason,
+            "status" to ModerationReport.STATUS_PENDING,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+          .filterValues { it != null }
+      docRef.set(payload).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun ignoreReport(reportId: String): Result<Unit> {
+    val path = "reports/$reportId"
+    return try {
+      requireUserId()
+      val adminEmail = auth.currentUser?.email
+      check(AdminConfig.isAdminEmail(adminEmail)) {
+        "Only ${AdminConfig.ADMIN_EMAIL} can manage moderation reports."
+      }
+      db.collection("reports")
+        .document(reportId)
+        .update(
+          mapOf(
+            "status" to ModerationReport.STATUS_IGNORED,
+            "reviewedByEmail" to AdminConfig.ADMIN_EMAIL,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun setUserBanStatus(
+    targetUserId: String,
+    banned: Boolean,
+    reportId: String? = null,
+  ): Result<Unit> {
+    val path = "public_profiles/$targetUserId"
+    return try {
+      val uid = requireUserId()
+      val adminEmail = auth.currentUser?.email
+      check(AdminConfig.isAdminEmail(adminEmail)) {
+        "Only ${AdminConfig.ADMIN_EMAIL} can ban or recover accounts."
+      }
+      require(targetUserId.isNotBlank() && targetUserId != uid) {
+        "Cannot ban the sole admin account."
+      }
+
+      db.collection("public_profiles")
+        .document(targetUserId)
+        .update(
+          mapOf(
+            "banned" to banned,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+
+      val nextStatus =
+        if (banned) ModerationReport.STATUS_BANNED else ModerationReport.STATUS_RECOVERED
+      val matchingReports =
+        db.collection("reports").whereEqualTo("targetUserId", targetUserId).get().await()
+      val reportIdsToUpdate =
+        (matchingReports.documents.map { it.id } + listOfNotNull(reportId)).distinct()
+      reportIdsToUpdate.forEach { id ->
+        db.collection("reports")
+          .document(id)
+          .update(
+            mapOf(
+              "status" to nextStatus,
+              "reviewedByEmail" to AdminConfig.ADMIN_EMAIL,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  fun observeVoiceCalls(userId: String): Flow<List<VoiceCallSession>> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Refusing cross-user voice call observation." }
+    val outgoing =
+      db.collection("voice_calls")
+        .whereEqualTo("callerUid", userId)
+        .snapshots()
+        .map { snap ->
+          snap.toObjects(
+            VoiceCallSession::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        }
+    val incoming =
+      db.collection("voice_calls")
+        .whereEqualTo("calleeUid", userId)
+        .snapshots()
+        .map { snap ->
+          snap.toObjects(
+            VoiceCallSession::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        }
+
+    emitAll(
+      combine(outgoing, incoming) { outList, inList ->
+          (outList + inList)
+            .distinctBy { it.id }
+            .sortedByDescending {
+              (it.updatedAt ?: it.createdAt ?: Timestamp(0, 0)).toDate().time
+            }
+        }
+        .catch { error ->
+          logStreamErrorIfActive(error, OperationType.LIST, "voice_calls", uid)
+          throw error
+        }
+    )
+  }
+
+  suspend fun startVoiceCall(
+    userId: String,
+    callerName: String,
+    callerAvatarUrl: String?,
+    peerId: String,
+    peerName: String,
+    peerAvatarUrl: String?,
+    roomId: String,
+  ): Result<VoiceCallSession> {
+    var path = "voice_calls"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Session user changed." }
+      require(peerId.isNotBlank() && peerId != uid) {
+        "Select another user for a voice call."
+      }
+      val docRef = db.collection("voice_calls").document()
+      path = docRef.path
+      val cleanCallerName = callerName.trim().take(50).ifEmpty { "Chat User" }
+      val cleanPeerName = peerName.trim().take(50).ifEmpty { "Contact" }
+      val payload =
+        mapOf(
+            "callerUid" to uid,
+            "callerName" to cleanCallerName,
+            "callerAvatarUrl" to callerAvatarUrl?.trim()?.take(120_000)?.takeIf { it.isNotEmpty() },
+            "calleeUid" to peerId.trim().take(128),
+            "calleeName" to cleanPeerName,
+            "calleeAvatarUrl" to peerAvatarUrl?.trim()?.take(120_000)?.takeIf { it.isNotEmpty() },
+            "roomId" to roomId.trim().take(128).ifEmpty { "voice_room" },
+            "status" to VoiceCallSession.STATUS_RINGING,
+            "callerMuted" to false,
+            "calleeMuted" to false,
+            "speakerOn" to false,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+          .filterValues { it != null }
+      docRef.set(payload).await()
+      val session =
+        docRef
+          .get()
+          .await()
+          .toObject(VoiceCallSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          ?: VoiceCallSession(
+            id = docRef.id,
+            callerUid = uid,
+            callerName = cleanCallerName,
+            callerAvatarUrl = callerAvatarUrl,
+            calleeUid = peerId,
+            calleeName = cleanPeerName,
+            calleeAvatarUrl = peerAvatarUrl,
+            roomId = roomId,
+            status = VoiceCallSession.STATUS_RINGING,
+          )
+      Result.success(session)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun updateVoiceCall(
+    callId: String,
+    status: String? = null,
+    callerMuted: Boolean? = null,
+    calleeMuted: Boolean? = null,
+    speakerOn: Boolean? = null,
+  ): Result<Unit> {
+    val path = "voice_calls/$callId"
+    return try {
+      requireUserId()
+      require(callId.isNotBlank()) { "Call ID required." }
+      val updates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+      if (status != null) updates["status"] = status
+      if (callerMuted != null) updates["callerMuted"] = callerMuted
+      if (calleeMuted != null) updates["calleeMuted"] = calleeMuted
+      if (speakerOn != null) updates["speakerOn"] = speakerOn
+      db.collection("voice_calls").document(callId).update(updates).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun setOfflinePresence(userId: String) {
+    try {
+      val uid = auth.currentUser?.uid ?: return
+      if (uid != userId) return
+      db.collection("public_profiles")
+        .document(uid)
+        .update(
+          mapOf(
+            "online" to false,
+            "lastSeenAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, "public_profiles/$userId")
+    }
+  }
+
+  private fun logStreamErrorIfActive(
+    error: Throwable,
+    operationType: OperationType,
+    path: String,
+    uid: String,
+  ) {
+    val firestoreError =
+      generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+    if (firestoreError == null && error is CancellationException) return
+    if (auth.currentUser?.uid == uid) {
+      handleFirestoreError(firestoreError ?: error, operationType, path)
+    }
+  }
+}

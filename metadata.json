@@ -1,0 +1,6 @@
+{
+  "name": "Chat Feed",
+  "description": "A real-time messaging app to chat, connect, and share with friends and community rooms.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
