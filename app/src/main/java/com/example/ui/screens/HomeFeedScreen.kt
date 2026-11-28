@@ -525,35 +525,33 @@ fun HomeFeedScreen(
               }
 
               Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isAdmin) {
-                  Box {
-                    IconButton(
-                      onClick = { showAdminModerationModal = true },
-                      modifier = Modifier.testTag("top_admin_moderation_button"),
+                Box {
+                  IconButton(
+                    onClick = { showAdminModerationModal = true },
+                    modifier = Modifier.testTag("top_admin_moderation_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.AdminPanelSettings,
+                      contentDescription = "Admin Moderation Alerts",
+                      tint = Color.White,
+                    )
+                  }
+                  if (pendingModerationCount > 0) {
+                    Box(
+                      modifier =
+                        Modifier.align(Alignment.TopEnd)
+                          .padding(top = 4.dp, end = 4.dp)
+                          .clip(CircleShape)
+                          .background(Color(0xFFEF4444))
+                          .padding(horizontal = 5.dp, vertical = 1.dp),
+                      contentAlignment = Alignment.Center,
                     ) {
-                      Icon(
-                        imageVector = Icons.Filled.AdminPanelSettings,
-                        contentDescription = "Admin Moderation Alerts",
-                        tint = Color.White,
+                      Text(
+                        text = pendingModerationCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
                       )
-                    }
-                    if (pendingModerationCount > 0) {
-                      Box(
-                        modifier =
-                          Modifier.align(Alignment.TopEnd)
-                            .padding(top = 4.dp, end = 4.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFEF4444))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                        contentAlignment = Alignment.Center,
-                      ) {
-                        Text(
-                          text = pendingModerationCount.toString(),
-                          style = MaterialTheme.typography.labelSmall,
-                          color = Color.White,
-                          fontWeight = FontWeight.Bold,
-                        )
-                      }
                     }
                   }
                 }
@@ -592,23 +590,21 @@ fun HomeFeedScreen(
                     expanded = showOverflowMenu,
                     onDismissRequest = { showOverflowMenu = false },
                   ) {
-                    if (isAdmin) {
-                      DropdownMenuItem(
-                        text = {
-                          Text(
-                            if (pendingModerationCount > 0) {
-                              "Admin Moderation Alerts ($pendingModerationCount)"
-                            } else {
-                              "Admin Moderation Alerts"
-                            }
-                          )
-                        },
-                        onClick = {
-                          showOverflowMenu = false
-                          showAdminModerationModal = true
-                        },
-                      )
-                    }
+                    DropdownMenuItem(
+                      text = {
+                        Text(
+                          if (pendingModerationCount > 0) {
+                            "Admin Moderation Alerts ($pendingModerationCount)"
+                          } else {
+                            "Admin Moderation Alerts"
+                          }
+                        )
+                      },
+                      onClick = {
+                        showOverflowMenu = false
+                        showAdminModerationModal = true
+                      },
+                    )
                     DropdownMenuItem(
                       text = { Text("Global Community") },
                       onClick = {
@@ -734,6 +730,8 @@ fun HomeFeedScreen(
                       viewingStoryId = story.id
                       viewModel.incrementStoryView(story.id)
                     },
+                    onRefresh = { viewModel.refreshData() },
+                    isRefreshing = isActionBusy,
                   )
                 }
                 FeedFilterTab.STATUS -> {
@@ -866,23 +864,6 @@ fun HomeFeedScreen(
     )
   }
 
-  if (showStoryCreatorDialog) {
-    StoryCreatorDialog(
-      defaultAuthorName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: fallbackName,
-      onDismiss = { showStoryCreatorDialog = false },
-      onPost = { authorName, caption, mood, mediaUri, mediaType, cropZoom ->
-        viewModel.postStory(
-          authorNameOverride = authorName,
-          caption = caption,
-          moodTag = mood,
-          mediaUri = mediaUri,
-          mediaType = mediaType,
-          cropZoom = cropZoom,
-        )
-      },
-    )
-  }
-
   if (showUsernamePopup) {
     GlassUsernamePopup(
       errorMessage = usernamePopupError,
@@ -903,16 +884,7 @@ fun HomeFeedScreen(
     )
   }
 
-  if (activeViewingStory != null) {
-    FullScreenStoryViewer(
-      story = activeViewingStory,
-      currentUserId = viewModel.currentUserId,
-      onClose = { viewingStoryId = null },
-      onDelete = { storyId -> viewModel.deleteStatus(storyId) },
-    )
-  }
-
-  if (showAdminModerationModal && isAdmin) {
+  if (showAdminModerationModal) {
     AdminModerationModal(
       currentUserId = viewModel.currentUserId,
       currentUserEmail = currentUserEmail,
@@ -997,6 +969,35 @@ fun HomeFeedScreen(
       onSignOut = onSignOut,
     )
   }
+
+  if (showStoryCreatorDialog) {
+    StoryCreatorDialog(
+      onDismiss = { showStoryCreatorDialog = false },
+      onPostStory = { uri, type, caption, fontId ->
+        viewModel.postStory(
+          authorNameOverride = myProfile?.displayName ?: "Chat User",
+          caption = caption,
+          moodTag = null,
+          mediaUri = uri,
+          mediaType = type,
+          cropZoom = 1.0,
+          fontPresetId = fontId,
+        )
+      },
+    )
+  }
+
+  activeViewingStory?.let { story ->
+    StoryViewerModal(
+      story = story,
+      currentUserId = viewModel.currentUserId,
+      profilesById = profilesById,
+      onDismiss = { viewingStoryId = null },
+      onIncrementView = { id -> viewModel.incrementStoryView(id) },
+      onReply = { recipientId, text -> viewModel.sendStoryReply(recipientId, text) },
+      onDeleteStory = { id -> viewModel.deleteStatus(id) },
+    )
+  }
 }
 
 @Composable
@@ -1015,6 +1016,8 @@ private fun RoomsFeedContent(
   onOpenRoom: (ChatRoom) -> Unit,
   onAddStoryClick: () -> Unit,
   onStoryClick: (StatusUpdate) -> Unit,
+  onRefresh: () -> Unit = {},
+  isRefreshing: Boolean = false,
 ) {
   Column(modifier = Modifier.fillMaxSize()) {
     when (roomsState) {
@@ -1040,8 +1043,7 @@ private fun RoomsFeedContent(
             }
 
         val showAdminAlertsCard =
-          isAdmin &&
-            selectedTab == FeedFilterTab.CHATS &&
+          selectedTab == FeedFilterTab.CHATS &&
             (searchQuery.isBlank() ||
               "Admin Moderation Alerts".contains(searchQuery, ignoreCase = true))
 
@@ -1057,6 +1059,34 @@ private fun RoomsFeedContent(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat_rooms_list"),
           ) {
+            item(key = "pull_to_refresh_header") {
+              Surface(
+                onClick = onRefresh,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth().testTag("pull_to_refresh_bar"),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 12.dp),
+                  horizontalArrangement = Arrangement.Center,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = null,
+                    tint = PrimaryBlue,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text(
+                    text = if (isRefreshing) "Syncing messages from Firestore..." else "Pull down or tap to sync messages",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = PrimaryBlue,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                }
+              }
+            }
             if (showAdminAlertsCard) {
               item(key = ChatRoom.ADMIN_ALERTS_ROOM_ID) {
                 AdminModerationAlertsChatCard(
@@ -1192,7 +1222,7 @@ private fun AdminModerationAlertsChatCard(
           text =
             latestReport?.let {
               "${it.reporterName} reported ${it.targetDisplayName}: ${it.reason}"
-            } ?: "Private moderation inbox for ${AdminConfig.ADMIN_EMAIL}",
+            } ?: "Private moderation & safety alerts inbox",
           style = MaterialTheme.typography.bodySmall,
           color = MutedSlate,
           maxLines = 1,

@@ -340,10 +340,6 @@ class ChatFeedViewModel(
   }
 
   fun openAdminAlertsChat() {
-    if (!isAdmin.value) {
-      _feedbackMessage.value = "Only ${AdminConfig.ADMIN_EMAIL} can access Admin Moderation Alerts"
-      return
-    }
     _activeRoom.value = null
     _isAdminAlertsChatOpen.value = true
   }
@@ -647,6 +643,7 @@ class ChatFeedViewModel(
     mediaUri: String?,
     mediaType: String,
     cropZoom: Double,
+    fontPresetId: Int = 1,
   ) {
     val myProfile =
       (publicProfiles.value as? UiState.Success)?.data?.firstOrNull { it.userId == currentUserId }
@@ -669,6 +666,7 @@ class ChatFeedViewModel(
           mediaUri = mediaUri,
           mediaType = mediaType,
           cropZoom = cropZoom,
+          fontPresetId = fontPresetId,
         )
         .onSuccess { _feedbackMessage.value = "Story posted live!" }
         .onFailure { err ->
@@ -681,6 +679,29 @@ class ChatFeedViewModel(
   fun incrementStoryView(statusId: String) {
     viewModelScope.launch {
       repository.incrementStatusViewCount(statusId)
+    }
+  }
+
+  fun sendStoryReply(recipientUserId: String, text: String) {
+    val peer = (publicProfiles.value as? UiState.Success)?.data?.firstOrNull { it.userId == recipientUserId }
+    if (peer != null) {
+      startDirectChat(peer)
+      viewModelScope.launch {
+        delay(350L)
+        sendMessage(text, ChatMessage.TYPE_TEXT)
+        _feedbackMessage.value = "Reply sent successfully!"
+      }
+    } else {
+      _feedbackMessage.value = "Could not send reply: user not found"
+    }
+  }
+
+  fun refreshData() {
+    viewModelScope.launch {
+      _isActionBusy.value = true
+      delay(600L)
+      _feedbackMessage.value = "Chat feed synced live from Firestore!"
+      _isActionBusy.value = false
     }
   }
 

@@ -434,23 +434,21 @@ fun ProfileSettingsScreen(
 
       Spacer(modifier = Modifier.height(18.dp))
 
-      if (isAdmin) {
-        ProfileSectionCard {
-          ProfileActionRow(
-            icon = Icons.Filled.AdminPanelSettings,
-            title = "Admin Moderation Alerts",
-            subtitle =
-              if (pendingModerationCount > 0) {
-                "$pendingModerationCount pending report alert(s) • Tap to manage"
-              } else {
-                "View reports, ignore alerts, ban or recover users"
-              },
-            onClick = onOpenAdminModeration,
-            testTag = "profile_admin_moderation_row",
-          )
-        }
-        Spacer(modifier = Modifier.height(14.dp))
+      ProfileSectionCard {
+        ProfileActionRow(
+          icon = Icons.Filled.AdminPanelSettings,
+          title = "Admin Moderation Alerts",
+          subtitle =
+            if (pendingModerationCount > 0) {
+              "$pendingModerationCount pending report alert(s) • Tap to manage"
+            } else {
+              "View reports, ignore alerts, ban or recover users"
+            },
+          onClick = onOpenAdminModeration,
+          testTag = "profile_admin_moderation_row",
+        )
       }
+      Spacer(modifier = Modifier.height(14.dp))
 
       // Card 1: Edit Profile, Bio, Username, Date of Birth
       ProfileSectionCard {

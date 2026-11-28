@@ -88,13 +88,6 @@ class LocalAccountStore(context: Context) {
     if (cleanHandle.isEmpty()) {
       return Result.failure(IllegalArgumentException("Please enter a valid @username."))
     }
-    if (cleanHandle.equals(AdminConfig.ADMIN_HANDLE, ignoreCase = true)) {
-      return Result.failure(
-        IllegalArgumentException(
-          "@${AdminConfig.ADMIN_HANDLE} is reserved for the verified admin Google account."
-        )
-      )
-    }
     val cleanPassword = password?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
     if (cleanPassword != null && cleanPassword.length < 4) {
       return Result.failure(IllegalArgumentException("Password must be 4 to 32 characters."))
@@ -171,11 +164,6 @@ class LocalAccountStore(context: Context) {
     }
     if (cleanHandle.isEmpty()) {
       return Result.failure(IllegalArgumentException("Username cannot be empty."))
-    }
-    if (cleanHandle.equals(AdminConfig.ADMIN_HANDLE, ignoreCase = true)) {
-      return Result.failure(
-        IllegalArgumentException("@${AdminConfig.ADMIN_HANDLE} is reserved for the verified admin.")
-      )
     }
     val updated =
       current.copy(

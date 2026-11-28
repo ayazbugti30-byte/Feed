@@ -85,6 +85,69 @@ class MessageRepository(
     awaitClose { registration.remove() }
   }
 
+  /**
+   * Directly uses Firestore's collection().addSnapshotListener to expose a callbackFlow of messages.
+   */
+  fun getMessagesFlow(
+    collectionPath: String = "chat_rooms/global_community/messages"
+  ): Flow<List<ChatMessage>> = callbackFlow {
+    val registration = db.collection(collectionPath).addSnapshotListener { snapshot, error ->
+      if (error != null) {
+        close(error)
+        return@addSnapshotListener
+      }
+      val messages = snapshot
+        ?.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ?.sortedBy { (it.createdAt ?: Timestamp(Long.MAX_VALUE / 1000, 0)).toDate().time }
+        .orEmpty()
+      trySend(messages)
+    }
+    awaitClose { registration.remove() }
+  }
+
+  /**
+   * Adds new message document using a raw Map<String, Any>.
+   */
+  suspend fun sendMessage(data: Map<String, Any>): Result<String> {
+    val collectionPath = data["collectionPath"] as? String
+      ?: (data["roomId"] as? String)?.let { "chat_rooms/$it/messages" }
+      ?: "chat_rooms/global_community/messages"
+    return sendMessage(collectionPath, data)
+  }
+
+  suspend fun sendMessage(collectionPath: String, data: Map<String, Any>): Result<String> {
+    return try {
+      val mutableData = data.toMutableMap()
+      if (!mutableData.containsKey("createdAt")) {
+        mutableData["createdAt"] = FieldValue.serverTimestamp()
+      }
+      if (!mutableData.containsKey("updatedAt")) {
+        mutableData["updatedAt"] = FieldValue.serverTimestamp()
+      }
+      val docRef = db.collection(collectionPath).add(mutableData).await()
+      val roomId = (data["roomId"] as? String) ?: extractRoomId(collectionPath)
+      val text = (data["text"] as? String)?.take(500) ?: ""
+      val senderName = (data["senderName"] as? String) ?: "Chat User"
+      db.collection("chat_rooms")
+        .document(roomId)
+        .update(
+          mapOf(
+            "lastMessageText" to text,
+            "lastMessageSenderName" to senderName,
+            "lastMessageAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(docRef.id)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, collectionPath)
+      Result.failure(e)
+    }
+  }
+
   suspend fun addMessage(
     collectionPath: String,
     roomVisibility: String,

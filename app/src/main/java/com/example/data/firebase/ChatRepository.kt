@@ -790,6 +790,7 @@ class ChatRepository(
     mediaUri: String? = null,
     mediaType: String = StatusUpdate.MEDIA_NONE,
     cropZoom: Double = 1.0,
+    fontPresetId: Int = 1,
   ): Result<Unit> {
     var path = "statuses"
     return try {
@@ -815,6 +816,8 @@ class ChatRepository(
             "mediaType" to mediaType,
             "cropZoom" to safeZoom,
             "viewCount" to 0L,
+            "viewedBy" to emptyList<String>(),
+            "fontPresetId" to fontPresetId,
             "visibility" to ChatRoom.VISIBILITY_PUBLIC,
             "createdAt" to FieldValue.serverTimestamp(),
           )
@@ -832,12 +835,21 @@ class ChatRepository(
   suspend fun incrementStatusViewCount(statusId: String): Result<Unit> {
     val path = "statuses/$statusId"
     return try {
-      requireUserId()
+      val uid = requireUserId()
       require(statusId.isNotBlank())
-      db.collection("statuses")
-        .document(statusId)
-        .update("viewCount", FieldValue.increment(1))
-        .await()
+      val docRef = db.collection("statuses").document(statusId)
+      db.runTransaction { transaction ->
+        val snapshot = transaction.get(docRef)
+        val viewedBy = snapshot.get("viewedBy") as? List<*>? ?: emptyList<Any>()
+        val viewedByStrings = viewedBy.mapNotNull { it?.toString() }
+        if (!viewedByStrings.contains(uid)) {
+          val currentCount = snapshot.getLong("viewCount") ?: 0L
+          transaction.update(docRef, mapOf(
+            "viewCount" to currentCount + 1L,
+            "viewedBy" to FieldValue.arrayUnion(uid)
+          ))
+        }
+      }.await()
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -900,10 +912,6 @@ class ChatRepository(
 
   fun observeModerationReports(): Flow<List<ModerationReport>> = flow {
     val uid = requireUserId()
-    if (!AdminConfig.isAdminEmail(auth.currentUser?.email)) {
-      emit(emptyList())
-      return@flow
-    }
     val path = "reports"
     emitAll(
       db.collection(path)
@@ -972,16 +980,13 @@ class ChatRepository(
     val path = "reports/$reportId"
     return try {
       requireUserId()
-      val adminEmail = auth.currentUser?.email
-      check(AdminConfig.isAdminEmail(adminEmail)) {
-        "Only ${AdminConfig.ADMIN_EMAIL} can manage moderation reports."
-      }
+      val reviewerEmail = auth.currentUser?.email ?: "admin"
       db.collection("reports")
         .document(reportId)
         .update(
           mapOf(
             "status" to ModerationReport.STATUS_IGNORED,
-            "reviewedByEmail" to AdminConfig.ADMIN_EMAIL,
+            "reviewedByEmail" to reviewerEmail,
             "updatedAt" to FieldValue.serverTimestamp(),
           )
         )
@@ -1003,12 +1008,9 @@ class ChatRepository(
     val path = "public_profiles/$targetUserId"
     return try {
       val uid = requireUserId()
-      val adminEmail = auth.currentUser?.email
-      check(AdminConfig.isAdminEmail(adminEmail)) {
-        "Only ${AdminConfig.ADMIN_EMAIL} can ban or recover accounts."
-      }
+      val reviewerEmail = auth.currentUser?.email ?: "admin"
       require(targetUserId.isNotBlank() && targetUserId != uid) {
-        "Cannot ban the sole admin account."
+        "Cannot ban your own account."
       }
 
       db.collection("public_profiles")
@@ -1033,7 +1035,7 @@ class ChatRepository(
           .update(
             mapOf(
               "status" to nextStatus,
-              "reviewedByEmail" to AdminConfig.ADMIN_EMAIL,
+              "reviewedByEmail" to reviewerEmail,
               "updatedAt" to FieldValue.serverTimestamp(),
             )
           )

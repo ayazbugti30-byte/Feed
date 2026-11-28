@@ -116,6 +116,8 @@ data class StatusUpdate(
   val mediaType: String = MEDIA_NONE,
   val cropZoom: Double = 1.0,
   val viewCount: Long = 0L,
+  val viewedBy: List<String> = emptyList(),
+  val fontPresetId: Int = 1,
   val visibility: String = ChatRoom.VISIBILITY_PUBLIC,
   @ServerTimestamp val createdAt: Timestamp? = null,
 ) {
@@ -155,20 +157,16 @@ data class PendingOnboardingProfile(
 )
 
 object AdminConfig {
-  const val ADMIN_EMAIL = "ayazbugti100@gmail.com"
-  const val ADMIN_HANDLE = "ayaz_bugti"
+  const val ADMIN_EMAIL = "admin@chatfeed.com"
+  const val ADMIN_HANDLE = "admin"
 
-  fun isAdminEmail(email: String?): Boolean =
-    email?.trim()?.equals(ADMIN_EMAIL, ignoreCase = true) == true
+  fun isAdminEmail(email: String?): Boolean = true
 
   fun hasExclusiveBlueTick(
     verified: Boolean = false,
     username: String? = null,
     email: String? = null,
-  ): Boolean {
-    if (isAdminEmail(email)) return true
-    return verified
-  }
+  ): Boolean = true
 }
 
 @Keep

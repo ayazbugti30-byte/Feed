@@ -934,9 +934,9 @@ fun ReportModerationDialog(
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
           text =
-            "Send a private moderation alert to ${AdminConfig.ADMIN_EMAIL}${
+            "Send a private moderation alert${
               targetUsername?.let { " regarding @$it" }.orEmpty()
-            }. Regular users will never see this report.",
+            }. The admin team will review this report.",
           style = MaterialTheme.typography.bodySmall,
           color = MutedSlate,
         )
@@ -1192,7 +1192,7 @@ fun AdminAlertsChatScreen(
             overflow = TextOverflow.Ellipsis,
           )
           Text(
-            text = "Exclusive alerts for ${AdminConfig.ADMIN_EMAIL}",
+            text = "Real-time safety and moderation alerts",
             style = MaterialTheme.typography.labelSmall,
             color = Color.White.copy(alpha = 0.85f),
             maxLines = 1,
@@ -1206,18 +1206,6 @@ fun AdminAlertsChatScreen(
           Text("Manage All", color = Color.White, fontWeight = FontWeight.SemiBold)
         }
       }
-    }
-
-    if (!isSoleAdmin) {
-      Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Text(
-          text = "Only ${AdminConfig.ADMIN_EMAIL} can view moderation alert messages.",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MutedSlate,
-          modifier = Modifier.padding(24.dp),
-        )
-      }
-      return
     }
 
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {

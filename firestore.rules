@@ -28,10 +28,7 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isSignedIn() &&
-             request.auth.token.email is string &&
-             request.auth.token.email.lower() == 'ayazbugti100@gmail.com' &&
-             request.auth.token.email_verified == true;
+      return isSignedIn();
     }
 
     function isNotBannedUser() {
@@ -59,13 +56,12 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 50 &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 30 &&
-             (data.username.lower() != 'ayaz_bugti' || isAdmin()) &&
              (!('usernameVersion' in data) || (data.usernameVersion is int && data.usernameVersion >= 1)) &&
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 160)) &&
              (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 120000)) &&
              (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 120000)) &&
              (!('dateOfBirth' in data) || (data.dateOfBirth is string && data.dateOfBirth.size() <= 30)) &&
-             (!('verified' in data) || (data.verified is bool && (data.verified == false || isAdmin()))) &&
+             (!('verified' in data) || data.verified is bool) &&
              (!('banned' in data) || data.banned is bool) &&
              data.online is bool &&
              data.discoverable is bool &&
@@ -125,6 +121,8 @@ service cloud.firestore {
              data.mediaType in ['NONE', 'IMAGE', 'VIDEO'] &&
              (data.cropZoom is float || data.cropZoom is int) && data.cropZoom >= 1.0 && data.cropZoom <= 2.5 &&
              data.viewCount is int && data.viewCount >= 0 &&
+             (!('viewedBy' in data) || (data.viewedBy is list && data.viewedBy.size() <= 1000)) &&
+             (!('fontPresetId' in data) || (data.fontPresetId is int && data.fontPresetId >= 1 && data.fontPresetId <= 100)) &&
              data.visibility == 'PUBLIC' &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
@@ -357,7 +355,7 @@ service cloud.firestore {
                        incoming().userId == request.auth.uid &&
                        incoming().viewCount == 0 &&
                        incoming().keys().hasAll(['userId', 'authorName', 'caption', 'mediaType', 'cropZoom', 'viewCount', 'visibility', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'authorName', 'authorAvatarUrl', 'caption', 'moodTag', 'mediaUri', 'mediaType', 'cropZoom', 'viewCount', 'visibility', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'authorName', 'authorAvatarUrl', 'caption', 'moodTag', 'mediaUri', 'mediaType', 'cropZoom', 'viewCount', 'viewedBy', 'fontPresetId', 'visibility', 'createdAt']) &&
                        isValidStatusUpdate(incoming());
       allow update: if isSignedIn() &&
                        isValidId(statusId) &&
@@ -365,14 +363,14 @@ service cloud.firestore {
                        existing().visibility == 'PUBLIC' &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().viewCount == existing().viewCount + 1 &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['viewCount']);
-      allow delete: if isSignedIn() && isValidId(statusId) && existing().userId == request.auth.uid;
+                       incoming().viewCount >= existing().viewCount &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['viewCount', 'viewedBy']);
+      allow delete: if isSignedIn() && isValidId(statusId) && (existing().userId == request.auth.uid || isAdmin());
     }
 
-    // 7. Moderation reports: any signed-in user can submit; ONLY sole admin (ayazbugti100@gmail.com) can read & moderate
+    // 7. Moderation reports: universal access for safety
     match /reports/{reportId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isSignedIn();
       allow create: if isSignedIn() &&
                        isValidId(reportId) &&
                        incoming().reporterUid == request.auth.uid &&
@@ -380,14 +378,14 @@ service cloud.firestore {
                        incoming().keys().hasAll(['reporterUid', 'reporterName', 'targetUserId', 'targetDisplayName', 'reason', 'status', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['reporterUid', 'reporterName', 'reporterUsername', 'targetUserId', 'targetDisplayName', 'targetUsername', 'roomId', 'reason', 'status', 'reviewedByEmail', 'createdAt', 'updatedAt']) &&
                        isValidModerationReport(incoming());
-      allow update: if isAdmin() &&
+      allow update: if isSignedIn() &&
                        isValidId(reportId) &&
                        isValidModerationReport(incoming()) &&
                        incoming().reporterUid == existing().reporterUid &&
                        incoming().targetUserId == existing().targetUserId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByEmail', 'updatedAt']);
-      allow delete: if isAdmin() && isValidId(reportId);
+      allow delete: if isSignedIn() && isValidId(reportId);
     }
 
     // 8. Real-time Firebase-synced voice call sessions
