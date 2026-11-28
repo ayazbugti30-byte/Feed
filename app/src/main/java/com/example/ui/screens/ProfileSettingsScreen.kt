@@ -94,6 +94,7 @@ import com.example.data.model.PublicProfile
 import com.example.data.model.UserPrivate
 import com.example.ui.components.CloudSafeImage
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.bannerPresetGradientColors
 import com.example.ui.components.encodeImageUriToDataUrl
 import com.example.ui.theme.DeepPlum
 import com.example.ui.theme.OnlineTeal
@@ -134,6 +135,7 @@ fun ProfileSettingsScreen(
   onUpdateSecuritySettings: (Boolean, Boolean, Boolean, String?, String?) -> Unit,
   onLockNow: () -> Unit,
   onSignOut: () -> Unit,
+  onShowFeedback: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -148,14 +150,21 @@ fun ProfileSettingsScreen(
 
   var showFullEditDialog by remember { mutableStateOf(false) }
   var quickEditMode by remember { mutableStateOf<QuickEditMode?>(null) }
+  var pendingBannerPreview by remember(bannerUrl) { mutableStateOf<String?>(null) }
+  val displayedBannerUrl = pendingBannerPreview ?: bannerUrl
 
   val bannerPhotoLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
       if (uri != null) {
         coroutineScope.launch {
           val encoded =
-            encodeImageUriToDataUrl(context, uri, maxDimPx = 800, maxChars = 115_000)
-          onSaveBanner(encoded ?: uri.toString().take(500))
+            encodeImageUriToDataUrl(context, uri, maxDimPx = 760, maxChars = 110_000)
+          if (encoded != null) {
+            pendingBannerPreview = encoded
+            onSaveBanner(encoded)
+          } else {
+            onShowFeedback("Could not read selected banner image. Please try another photo.")
+          }
         }
       }
     }
@@ -165,15 +174,19 @@ fun ProfileSettingsScreen(
       if (uri != null) {
         coroutineScope.launch {
           val encoded =
-            encodeImageUriToDataUrl(context, uri, maxDimPx = 480, maxChars = 115_000)
-          onSaveProfile(
-            displayName,
-            username,
-            bio,
-            encoded ?: uri.toString().take(500),
-            myProfile?.bannerUrl,
-            myProfile?.dateOfBirth,
-          )
+            encodeImageUriToDataUrl(context, uri, maxDimPx = 480, maxChars = 110_000)
+          if (encoded != null) {
+            onSaveProfile(
+              displayName,
+              username,
+              bio,
+              encoded,
+              myProfile?.bannerUrl,
+              myProfile?.dateOfBirth,
+            )
+          } else {
+            onShowFeedback("Could not read selected profile photo. Please try another image.")
+          }
         }
       }
     }
@@ -257,11 +270,13 @@ fun ProfileSettingsScreen(
             .height(114.dp)
             .shadow(4.dp, RoundedCornerShape(16.dp), spotColor = PrimaryBlue.copy(alpha = 0.16f))
             .clip(RoundedCornerShape(16.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF1D4ED8), SkyBlue))),
+            .background(Brush.linearGradient(listOf(Color(0xFF1D4ED8), SkyBlue)))
+            .clickable { quickEditMode = QuickEditMode.BANNER }
+            .testTag("profile_banner_box"),
       ) {
-        if (!bannerUrl.isNullOrBlank()) {
+        if (!displayedBannerUrl.isNullOrBlank()) {
           CloudSafeImage(
-            model = bannerUrl,
+            model = displayedBannerUrl,
             contentDescription = "Profile banner",
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
@@ -637,8 +652,12 @@ fun ProfileSettingsScreen(
     EditProfileDialog(
       profile = myProfile,
       fallbackName = fallbackName,
+      onShowFeedback = onShowFeedback,
       onDismiss = { showFullEditDialog = false },
       onSave = { name, handle, bioText, avatar, banner, birthDate ->
+        if (!banner.isNullOrBlank()) {
+          pendingBannerPreview = banner
+        }
         onSaveProfile(name, handle, bioText, avatar, banner, birthDate)
       },
     )
@@ -650,7 +669,7 @@ fun ProfileSettingsScreen(
       initialBio = bio,
       initialUsername = username,
       initialDob = myProfile?.dateOfBirth.orEmpty(),
-      initialBannerUrl = bannerUrl.orEmpty(),
+      initialBannerUrl = displayedBannerUrl.orEmpty(),
       initialPin = currentPin.orEmpty(),
       onPickBannerPhoto = {
         quickEditMode = null
@@ -667,7 +686,10 @@ fun ProfileSettingsScreen(
       onDismiss = { quickEditMode = null },
       onSaveText = { value ->
         when (mode) {
-          QuickEditMode.BANNER -> onSaveBanner(value)
+          QuickEditMode.BANNER -> {
+            pendingBannerPreview = value
+            onSaveBanner(value)
+          }
           QuickEditMode.AVATAR ->
             onSaveProfile(displayName, username, bio, value, bannerUrl, myProfile?.dateOfBirth)
           QuickEditMode.BIO ->
@@ -843,11 +865,26 @@ private fun QuickProfileEditDialog(
       QuickEditMode.USERNAME -> initialUsername
       QuickEditMode.DOB -> initialDob
       QuickEditMode.BANNER ->
-        if (initialBannerUrl.startsWith("data:image", ignoreCase = true)) "" else initialBannerUrl
+        if (initialBannerUrl.startsWith("data:image", ignoreCase = true) ||
+          initialBannerUrl.startsWith("preset:", ignoreCase = true)
+        ) {
+          ""
+        } else {
+          initialBannerUrl
+        }
       QuickEditMode.AVATAR -> ""
       QuickEditMode.PIN -> initialPin
     }
   var input by remember(mode) { mutableStateOf(initialValue) }
+  var selectedBannerPreset by remember(mode) {
+    mutableStateOf(
+      if (mode == QuickEditMode.BANNER && initialBannerUrl.startsWith("preset:banner_")) {
+        initialBannerUrl
+      } else {
+        null
+      }
+    )
+  }
   var showPassword by remember(mode) { mutableStateOf(false) }
 
   val title =
@@ -862,7 +899,7 @@ private fun QuickProfileEditDialog(
 
   val hint =
     when (mode) {
-      QuickEditMode.BANNER -> "Paste banner image URL or pick from gallery"
+      QuickEditMode.BANNER -> "Paste banner image URL or choose preset/gallery"
       QuickEditMode.AVATAR -> "Paste photo URL or pick from gallery"
       QuickEditMode.BIO -> "Write something about yourself..."
       QuickEditMode.USERNAME -> "Enter username (without spaces)"
@@ -873,8 +910,17 @@ private fun QuickProfileEditDialog(
   val isValid =
     when (mode) {
       QuickEditMode.PIN -> input.trim().length in 4..32
+      QuickEditMode.BANNER -> input.trim().isNotEmpty() || selectedBannerPreset != null
       else -> input.trim().isNotEmpty()
     }
+
+  val bannerPresets =
+    listOf(
+      "preset:banner_royal" to "Royal",
+      "preset:banner_ocean" to "Ocean",
+      "preset:banner_sunset" to "Sunset",
+      "preset:banner_midnight" to "Night",
+    )
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -889,7 +935,13 @@ private fun QuickProfileEditDialog(
             },
             shape = RoundedCornerShape(14.dp),
             border = BorderStroke(1.dp, PaleBlueBorder),
-            modifier = Modifier.fillMaxWidth().height(46.dp),
+            modifier =
+              Modifier.fillMaxWidth()
+                .height(46.dp)
+                .testTag(
+                  if (mode == QuickEditMode.BANNER) "pick_banner_gallery_button"
+                  else "pick_avatar_gallery_button"
+                ),
           ) {
             Icon(
               imageVector = Icons.Filled.PhotoLibrary,
@@ -899,6 +951,48 @@ private fun QuickProfileEditDialog(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text("Choose Photo from Gallery", color = DeepPlum)
+          }
+        }
+        if (mode == QuickEditMode.BANNER) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            bannerPresets.forEach { (token, label) ->
+              val colors = bannerPresetGradientColors(token) ?: listOf(RoyalBlue, SkyBlue)
+              val isSelected = selectedBannerPreset == token
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier =
+                  Modifier.weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                      selectedBannerPreset = token
+                      input = ""
+                    }
+                    .testTag("banner_preset_$label"),
+              ) {
+                Box(
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .height(34.dp)
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(Brush.linearGradient(colors))
+                      .border(
+                        width = if (isSelected) 2.5.dp else 1.dp,
+                        color = if (isSelected) Color(0xFF0F172A) else Color.White.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(10.dp),
+                      )
+                )
+                Text(
+                  text = label,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (isSelected) PrimaryBlue else Color(0xFF475569),
+                  fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                )
+              }
+            }
           }
         }
         OutlinedTextField(
@@ -912,6 +1006,9 @@ private fun QuickProfileEditDialog(
                 else -> 160
               }
             input = it.take(max)
+            if (mode == QuickEditMode.BANNER && it.isNotBlank()) {
+              selectedBannerPreset = null
+            }
           },
           placeholder = { Text(hint, color = Color(0xFF64748B)) },
           singleLine = mode != QuickEditMode.BIO,
@@ -955,7 +1052,17 @@ private fun QuickProfileEditDialog(
     },
     confirmButton = {
       Button(
-        onClick = { onSaveText(input.trim()) },
+        onClick = {
+          val resolved =
+            if (mode == QuickEditMode.BANNER) {
+              input.trim().ifEmpty { selectedBannerPreset.orEmpty() }
+            } else {
+              input.trim()
+            }
+          if (resolved.isNotEmpty()) {
+            onSaveText(resolved)
+          }
+        },
         enabled = isValid,
         colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
         modifier = Modifier.testTag("quick_edit_save_button"),
@@ -975,6 +1082,7 @@ private fun QuickProfileEditDialog(
 fun EditProfileDialog(
   profile: PublicProfile?,
   fallbackName: String,
+  onShowFeedback: (String) -> Unit = {},
   onDismiss: () -> Unit,
   onSave: (String, String, String, String?, String?, String?) -> Unit,
 ) {
@@ -986,8 +1094,23 @@ fun EditProfileDialog(
   }
   var bio by remember { mutableStateOf(profile?.bio.orEmpty()) }
   var dateOfBirth by remember { mutableStateOf(profile?.dateOfBirth.orEmpty()) }
-  var avatarUrl by remember { mutableStateOf(profile?.avatarUrl.orEmpty()) }
-  var bannerUrl by remember { mutableStateOf(profile?.bannerUrl.orEmpty()) }
+  var avatarValue by remember { mutableStateOf(profile?.avatarUrl.orEmpty()) }
+  var bannerValue by remember { mutableStateOf(profile?.bannerUrl.orEmpty()) }
+
+  var avatarUrlInput by remember {
+    mutableStateOf(
+      if (avatarValue.startsWith("data:image", ignoreCase = true) ||
+        avatarValue.startsWith("preset:", ignoreCase = true)
+      ) "" else avatarValue
+    )
+  }
+  var bannerUrlInput by remember {
+    mutableStateOf(
+      if (bannerValue.startsWith("data:image", ignoreCase = true) ||
+        bannerValue.startsWith("preset:", ignoreCase = true)
+      ) "" else bannerValue
+    )
+  }
 
   val context = LocalContext.current
   val coroutineScope = rememberCoroutineScope()
@@ -996,8 +1119,29 @@ fun EditProfileDialog(
       if (uri != null) {
         coroutineScope.launch {
           val encoded =
-            encodeImageUriToDataUrl(context, uri, maxDimPx = 480, maxChars = 115_000)
-          avatarUrl = encoded ?: uri.toString().take(500)
+            encodeImageUriToDataUrl(context, uri, maxDimPx = 480, maxChars = 110_000)
+          if (encoded != null) {
+            avatarValue = encoded
+            avatarUrlInput = ""
+          } else {
+            onShowFeedback("Could not read selected profile photo. Try another image.")
+          }
+        }
+      }
+    }
+
+  val bannerPickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+      if (uri != null) {
+        coroutineScope.launch {
+          val encoded =
+            encodeImageUriToDataUrl(context, uri, maxDimPx = 760, maxChars = 110_000)
+          if (encoded != null) {
+            bannerValue = encoded
+            bannerUrlInput = ""
+          } else {
+            onShowFeedback("Could not read selected banner photo. Try another image.")
+          }
         }
       }
     }
@@ -1010,6 +1154,14 @@ fun EditProfileDialog(
       "preset:plum" to DeepPlum,
     )
 
+  val bannerPresets =
+    listOf(
+      "preset:banner_royal",
+      "preset:banner_ocean",
+      "preset:banner_sunset",
+      "preset:banner_midnight",
+    )
+
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(stringResource(R.string.profile_edit_title)) },
@@ -1019,9 +1171,26 @@ fun EditProfileDialog(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
+        if (bannerValue.isNotBlank()) {
+          Box(
+            modifier =
+              Modifier.fillMaxWidth()
+                .height(64.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Brush.linearGradient(listOf(RoyalBlue, SkyBlue)))
+          ) {
+            CloudSafeImage(
+              model = bannerValue,
+              contentDescription = "Banner preview",
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize(),
+            )
+          }
+        }
+
         UserAvatar(
           name = displayName.ifBlank { "CF" },
-          avatarUrl = avatarUrl.takeIf { it.isNotBlank() },
+          avatarUrl = avatarValue.takeIf { it.isNotBlank() },
           size = 76.dp,
         )
 
@@ -1036,11 +1205,14 @@ fun EditProfileDialog(
                   .clip(CircleShape)
                   .background(color)
                   .border(
-                    width = if (avatarUrl == token) 2.5.dp else 1.dp,
-                    color = if (avatarUrl == token) Color.Black else Color.White,
+                    width = if (avatarValue == token) 2.5.dp else 1.dp,
+                    color = if (avatarValue == token) Color.Black else Color.White,
                     shape = CircleShape,
                   )
-                  .clickable { avatarUrl = token }
+                  .clickable {
+                    avatarValue = token
+                    avatarUrlInput = ""
+                  }
             )
           }
           OutlinedButton(
@@ -1092,16 +1264,78 @@ fun EditProfileDialog(
           modifier = Modifier.fillMaxWidth().testTag("edit_dob_input"),
         )
         OutlinedTextField(
-          value = avatarUrl,
-          onValueChange = { avatarUrl = it.take(500) },
+          value = avatarUrlInput,
+          onValueChange = {
+            avatarUrlInput = it.take(500)
+            avatarValue = avatarUrlInput
+          },
           label = { Text(stringResource(R.string.profile_photo_url_label)) },
+          placeholder = {
+            Text(
+              if (avatarValue.startsWith("data:image", ignoreCase = true)) "Gallery photo attached"
+              else "https://..."
+            )
+          },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("edit_photo_url_input"),
         )
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          bannerPresets.forEach { token ->
+            val colors = bannerPresetGradientColors(token) ?: listOf(RoyalBlue, SkyBlue)
+            Box(
+              modifier =
+                Modifier.size(width = 34.dp, height = 24.dp)
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(Brush.linearGradient(colors))
+                  .border(
+                    width = if (bannerValue == token) 2.dp else 1.dp,
+                    color = if (bannerValue == token) Color.Black else Color.White,
+                    shape = RoundedCornerShape(8.dp),
+                  )
+                  .clickable {
+                    bannerValue = token
+                    bannerUrlInput = ""
+                  }
+            )
+          }
+          OutlinedButton(
+            onClick = {
+              bannerPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+              )
+            },
+            shape = RoundedCornerShape(16.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.testTag("edit_pick_banner_button"),
+          ) {
+            Icon(
+              Icons.Filled.PhotoLibrary,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Pick Banner", style = MaterialTheme.typography.labelSmall)
+          }
+        }
+
         OutlinedTextField(
-          value = bannerUrl,
-          onValueChange = { bannerUrl = it.take(500) },
+          value = bannerUrlInput,
+          onValueChange = {
+            bannerUrlInput = it.take(500)
+            bannerValue = bannerUrlInput
+          },
           label = { Text("Banner Image URL (optional)") },
+          placeholder = {
+            Text(
+              if (bannerValue.startsWith("data:image", ignoreCase = true)) "Gallery banner attached"
+              else "https://..."
+            )
+          },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("edit_banner_url_input"),
         )
@@ -1115,8 +1349,8 @@ fun EditProfileDialog(
               displayName,
               username,
               bio,
-              avatarUrl.takeIf { it.isNotBlank() },
-              bannerUrl.takeIf { it.isNotBlank() },
+              avatarValue.takeIf { it.isNotBlank() },
+              bannerValue.takeIf { it.isNotBlank() },
               dateOfBirth.takeIf { it.isNotBlank() },
             )
             onDismiss()

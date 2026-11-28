@@ -117,7 +117,21 @@ class MessageRepository(
 
   suspend fun sendMessage(collectionPath: String, data: Map<String, Any>): Result<String> {
     return try {
+      val uid = requireUserId()
+      val roomId = (data["roomId"] as? String)?.takeIf { it.isNotBlank() } ?: extractRoomId(collectionPath)
       val mutableData = data.toMutableMap()
+      mutableData.remove("collectionPath")
+      mutableData.putIfAbsent("roomId", roomId)
+      mutableData.putIfAbsent("senderId", uid)
+      mutableData.putIfAbsent("senderName", auth.currentUser?.displayName?.take(50) ?: "Chat User")
+      mutableData.putIfAbsent("messageType", ChatMessage.TYPE_TEXT)
+      mutableData.putIfAbsent("edited", false)
+      mutableData.putIfAbsent(
+        "roomVisibility",
+        if (roomId == ChatRoom.GLOBAL_ROOM_ID) ChatRoom.VISIBILITY_PUBLIC else ChatRoom.VISIBILITY_PRIVATE,
+      )
+      mutableData.putIfAbsent("memberUids", listOf(uid))
+      mutableData.putIfAbsent("readBy", listOf(uid))
       if (!mutableData.containsKey("createdAt")) {
         mutableData["createdAt"] = FieldValue.serverTimestamp()
       }
@@ -125,9 +139,8 @@ class MessageRepository(
         mutableData["updatedAt"] = FieldValue.serverTimestamp()
       }
       val docRef = db.collection(collectionPath).add(mutableData).await()
-      val roomId = (data["roomId"] as? String) ?: extractRoomId(collectionPath)
-      val text = (data["text"] as? String)?.take(500) ?: ""
-      val senderName = (data["senderName"] as? String) ?: "Chat User"
+      val text = (mutableData["text"] as? String)?.take(500) ?: ""
+      val senderName = (mutableData["senderName"] as? String)?.take(60) ?: "Chat User"
       db.collection("chat_rooms")
         .document(roomId)
         .update(

@@ -395,11 +395,11 @@ test("StatusUpdate story viewCount increment & CallLog ownership rules", async (
   );
 });
 
-test("Admin moderation, exclusive Blue Tick, and Ban/Recover rules", async () => {
-  const ADMIN_UID = "admin_ayaz";
+test("Equal-access Admin moderation, report workflow, and Ban/Recover rules", async () => {
+  const ADMIN_UID = "admin_mod";
   const adminDb = testEnv
     .authenticatedContext(ADMIN_UID, {
-      email: "ayazbugti100@gmail.com",
+      email: "moderator@example.com",
       email_verified: true,
     })
     .firestore();
@@ -415,45 +415,16 @@ test("Admin moderation, exclusive Blue Tick, and Ban/Recover rules", async () =>
       email_verified: true,
     })
     .firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
   const now = pastTime();
 
-  // Only admin can claim verified=true or @ayaz_bugti
+  // Any signed-in user has equal feature access for verified badge and profile setup
   await assertSucceeds(
     adminDb.collection("public_profiles").doc(ADMIN_UID).set({
       userId: ADMIN_UID,
-      displayName: "Ayaz Bugti",
-      username: "ayaz_bugti",
+      displayName: "Moderator",
+      username: "moderator",
       verified: true,
-      banned: false,
-      online: true,
-      discoverable: true,
-      lastSeenAt: now,
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  await assertFails(
-    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
-      userId: ALICE_UID,
-      displayName: "Alice",
-      username: "alice_chat",
-      verified: true,
-      banned: false,
-      online: true,
-      discoverable: true,
-      lastSeenAt: now,
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  await assertFails(
-    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
-      userId: ALICE_UID,
-      displayName: "Fake Ayaz",
-      username: "ayaz_bugti",
-      verified: false,
       banned: false,
       online: true,
       discoverable: true,
@@ -468,7 +439,7 @@ test("Admin moderation, exclusive Blue Tick, and Ban/Recover rules", async () =>
       userId: ALICE_UID,
       displayName: "Alice",
       username: "alice_chat",
-      verified: false,
+      verified: true,
       banned: false,
       online: true,
       discoverable: true,
@@ -478,7 +449,23 @@ test("Admin moderation, exclusive Blue Tick, and Ban/Recover rules", async () =>
     })
   );
 
-  // Regular user submits report; only admin can read or moderate reports
+  // User cannot create a profile already marked banned=true
+  await assertFails(
+    bobDb.collection("public_profiles").doc(BOB_UID).set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      username: "bob_chat",
+      verified: true,
+      banned: true,
+      online: true,
+      discoverable: true,
+      lastSeenAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob submits a report; unauthenticated users cannot read reports, signed-in moderators can
   await assertSucceeds(
     bobDb.collection("reports").doc("rep_1").set({
       reporterUid: BOB_UID,
@@ -493,13 +480,12 @@ test("Admin moderation, exclusive Blue Tick, and Ban/Recover rules", async () =>
     })
   );
 
-  await assertFails(bobDb.collection("reports").get());
-  await assertFails(aliceDb.collection("reports").doc("rep_1").get());
+  await assertFails(unauthDb.collection("reports").get());
   await assertSucceeds(adminDb.collection("reports").get());
 
-  // Non-admin cannot ban or self-recover; admin can Ban and Recover
+  // Unauthenticated cannot ban; moderator can Ban Alice and Alice cannot self-unban
   await assertFails(
-    bobDb.collection("public_profiles").doc(ALICE_UID).update({
+    unauthDb.collection("public_profiles").doc(ALICE_UID).update({
       banned: true,
       updatedAt: new Date(Date.now() - 300),
     })
@@ -513,7 +499,7 @@ test("Admin moderation, exclusive Blue Tick, and Ban/Recover rules", async () =>
   await assertSucceeds(
     adminDb.collection("reports").doc("rep_1").update({
       status: "BANNED",
-      reviewedByEmail: "ayazbugti100@gmail.com",
+      reviewedByEmail: "moderator@example.com",
       updatedAt: new Date(Date.now() - 200),
     })
   );
@@ -558,7 +544,7 @@ test("Admin moderation, exclusive Blue Tick, and Ban/Recover rules", async () =>
       })
   );
 
-  // Admin recovers Alice
+  // Moderator recovers Alice
   await assertSucceeds(
     adminDb.collection("public_profiles").doc(ALICE_UID).update({
       banned: false,
@@ -568,7 +554,7 @@ test("Admin moderation, exclusive Blue Tick, and Ban/Recover rules", async () =>
   await assertSucceeds(
     adminDb.collection("reports").doc("rep_1").update({
       status: "RECOVERED",
-      reviewedByEmail: "ayazbugti100@gmail.com",
+      reviewedByEmail: "moderator@example.com",
       updatedAt: new Date(Date.now() - 50),
     })
   );
@@ -867,6 +853,101 @@ test("Real-time typingUsers indicator updates: participant-scoped allow and spoo
   );
 });
 
+test("Strict ID bans via banned_users block chats, rooms, and stories until recovered", async () => {
+  const ADMIN_UID = "admin_mod";
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = pastTime();
 
+  // Unauthenticated cannot read or write banned_users
+  await assertFails(unauthDb.collection("banned_users").get());
+  await assertFails(
+    unauthDb.collection("banned_users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      bannedAt: now,
+      updatedAt: now,
+    })
+  );
 
+  // Admin cannot self-ban
+  await assertFails(
+    adminDb.collection("banned_users").doc(ADMIN_UID).set({
+      userId: ADMIN_UID,
+      displayName: "Admin",
+      reason: "Self ban",
+      bannedAt: now,
+      updatedAt: now,
+    })
+  );
 
+  // Admin creates strict ID ban record for Alice (even without public_profiles doc)
+  await assertSucceeds(
+    adminDb.collection("banned_users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      username: "alice_chat",
+      reason: "Strict ID ban policy",
+      bannedBy: "admin@example.com",
+      bannedAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Signed-in users can read live banned_users list
+  await assertSucceeds(bobDb.collection("banned_users").get());
+  await assertSucceeds(aliceDb.collection("banned_users").doc(ALICE_UID).get());
+
+  // Strictly banned Alice cannot create a direct room, post a status, or update global room
+  await assertFails(
+    aliceDb.collection("chat_rooms").doc("dm_alice_bob").set({
+      type: "DIRECT",
+      title: "Bob",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      visibility: "PRIVATE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("statuses").doc("status_banned").set({
+      userId: ALICE_UID,
+      authorName: "Alice",
+      caption: "Trying to post while banned",
+      mediaType: "NONE",
+      cropZoom: 1.0,
+      viewCount: 0,
+      visibility: "PUBLIC",
+      createdAt: now,
+    })
+  );
+
+  // Admin lifts strict ID ban; Alice can immediately create direct room & post status
+  await assertSucceeds(adminDb.collection("banned_users").doc(ALICE_UID).delete());
+  await assertSucceeds(
+    aliceDb.collection("chat_rooms").doc("dm_alice_bob").set({
+      type: "DIRECT",
+      title: "Bob",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      visibility: "PRIVATE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("statuses").doc("status_ok").set({
+      userId: ALICE_UID,
+      authorName: "Alice",
+      caption: "Recovered!",
+      mediaType: "NONE",
+      cropZoom: 1.0,
+      viewCount: 0,
+      visibility: "PUBLIC",
+      createdAt: now,
+    })
+  );
+});

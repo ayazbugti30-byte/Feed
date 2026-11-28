@@ -32,8 +32,9 @@ service cloud.firestore {
     }
 
     function isNotBannedUser() {
-      return !exists(/databases/$(database)/documents/public_profiles/$(request.auth.uid)) ||
-             get(/databases/$(database)/documents/public_profiles/$(request.auth.uid)).data.get('banned', false) != true;
+      return (!exists(/databases/$(database)/documents/public_profiles/$(request.auth.uid)) ||
+              get(/databases/$(database)/documents/public_profiles/$(request.auth.uid)).data.get('banned', false) != true) &&
+             !exists(/databases/$(database)/documents/banned_users/$(request.auth.uid));
     }
 
     // ---- Validation Helpers ----
@@ -169,6 +170,16 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidBannedUser(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             (!('username' in data) || (data.username is string && data.username.size() <= 30)) &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 400)) &&
+             (!('bannedBy' in data) || (data.bannedBy is string && data.bannedBy.size() <= 120)) &&
+             data.bannedAt is timestamp && data.bannedAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // ---- Collections ----
 
     // 1. Owner-only private user settings & PII
@@ -224,6 +235,7 @@ service cloud.firestore {
                           incoming().get('banned', false) == existing().get('banned', false) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'usernameVersion', 'bio', 'avatarUrl', 'bannerUrl', 'dateOfBirth', 'verified', 'online', 'discoverable', 'lastSeenAt', 'updatedAt'])) ||
                          (isAdmin() &&
+                          userId != request.auth.uid &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['banned', 'verified', 'updatedAt']))
                        );
       allow delete: if isValidId(userId) && isOwner(userId);
@@ -234,6 +246,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(roomId) && ((resource == null && roomId == 'global_community') || (resource != null && (existing().visibility == 'PUBLIC' || request.auth.uid in existing().memberUids)));
       allow list: if isSignedIn() && (existing().visibility == 'PUBLIC' || request.auth.uid in existing().memberUids);
       allow create: if isSignedIn() &&
+                       isNotBannedUser() &&
                        isValidId(roomId) &&
                        incoming().createdBy == request.auth.uid &&
                        request.auth.uid in incoming().memberUids &&
@@ -241,6 +254,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['type', 'title', 'avatarUrl', 'createdBy', 'memberUids', 'visibility', 'addedHandles', 'typingUsers', 'lastMessageText', 'lastMessageSenderName', 'lastMessageAt', 'createdAt', 'updatedAt']) &&
                        isValidChatRoom(incoming());
       allow update: if isSignedIn() &&
+                       isNotBannedUser() &&
                        isValidId(roomId) &&
                        isValidChatRoom(incoming()) &&
                        incoming().createdBy == existing().createdBy &&
@@ -340,8 +354,7 @@ service cloud.firestore {
                          isValidId(messageId) &&
                          (
                            existing().senderId == request.auth.uid ||
-                           (existing().roomVisibility == 'PRIVATE' && request.auth.uid in existing().memberUids) ||
-                           isAdmin()
+                           (existing().roomVisibility == 'PRIVATE' && request.auth.uid in existing().memberUids)
                          );
       }
     }
@@ -351,6 +364,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(statusId) && (resource == null || existing().visibility == 'PUBLIC');
       allow list: if isSignedIn() && existing().visibility == 'PUBLIC';
       allow create: if isSignedIn() &&
+                       isNotBannedUser() &&
                        isValidId(statusId) &&
                        incoming().userId == request.auth.uid &&
                        incoming().viewCount == 0 &&
@@ -365,7 +379,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().viewCount >= existing().viewCount &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['viewCount', 'viewedBy']);
-      allow delete: if isSignedIn() && isValidId(statusId) && (existing().userId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(statusId) && existing().userId == request.auth.uid;
     }
 
     // 7. Moderation reports: universal access for safety
@@ -416,6 +430,26 @@ service cloud.firestore {
       allow delete: if isSignedIn() &&
                        isValidId(callId) &&
                        (request.auth.uid == existing().callerUid || request.auth.uid == existing().calleeUid);
+    }
+
+    // 9. Strict ID ban registry (live feed & cross-session lockout)
+    match /banned_users/{userId} {
+      allow get, list: if isSignedIn();
+      allow create: if isAdmin() &&
+                       isValidId(userId) &&
+                       incoming().userId == userId &&
+                       incoming().userId != request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'bannedAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'username', 'reason', 'bannedBy', 'bannedAt', 'updatedAt']) &&
+                       isValidBannedUser(incoming());
+      allow update: if isAdmin() &&
+                       isValidId(userId) &&
+                       incoming().userId == userId &&
+                       incoming().userId != request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'bannedAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'username', 'reason', 'bannedBy', 'bannedAt', 'updatedAt']) &&
+                       isValidBannedUser(incoming());
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
     }
   }
 }

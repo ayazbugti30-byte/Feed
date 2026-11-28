@@ -99,6 +99,11 @@ class LocalAccountStore(context: Context) {
     val cleanDob = dateOfBirth?.trim()?.take(30)?.takeIf { it.isNotEmpty() }
 
     val existing = loadAccountByUsername(cleanHandle)
+    if (isUsernameBanned(cleanHandle) || (existing != null && isUserIdBanned(existing.userId))) {
+      return Result.failure(
+        IllegalStateException("This account ID is strictly banned and cannot be accessed or reopened.")
+      )
+    }
     val account =
       LocalUsernameAccount(
         userId = existing?.userId ?: "local_${cleanHandle}_${UUID.randomUUID().toString().take(6)}",
@@ -128,10 +133,20 @@ class LocalAccountStore(context: Context) {
     }
     val existing = loadAccountByUsername(cleanHandle)
     if (existing == null) {
+      if (isUsernameBanned(cleanHandle)) {
+        return Result.failure(
+          IllegalStateException("This account ID is strictly banned and cannot be accessed or reopened.")
+        )
+      }
       return Result.failure(
         IllegalArgumentException(
           "No account found for @$cleanHandle on this device. Switch to Sign Up or use Sign in with Google."
         )
+      )
+    }
+    if (isUserIdBanned(existing.userId) || isUsernameBanned(existing.username)) {
+      return Result.failure(
+        IllegalStateException("This account ID is strictly banned and cannot be accessed or reopened.")
       )
     }
     if (!existing.password.isNullOrBlank()) {
@@ -293,6 +308,40 @@ class LocalAccountStore(context: Context) {
     _messages.value = emptyList()
   }
 
+  fun markUserIdBanned(userId: String, username: String? = null, banned: Boolean) {
+    val cleanId = userId.trim()
+    if (cleanId.isEmpty()) return
+    val currentIds = prefs.getStringSet(KEY_BANNED_USER_IDS, emptySet())?.toMutableSet() ?: mutableSetOf()
+    val currentHandles =
+      prefs.getStringSet(KEY_BANNED_USERNAMES, emptySet())?.toMutableSet() ?: mutableSetOf()
+    val cleanHandle = username?.let { normalizeUsername(it) }?.takeIf { it.isNotEmpty() }
+
+    if (banned) {
+      currentIds.add(cleanId)
+      if (cleanHandle != null) currentHandles.add(cleanHandle)
+    } else {
+      currentIds.remove(cleanId)
+      if (cleanHandle != null) currentHandles.remove(cleanHandle)
+    }
+    prefs
+      .edit()
+      .putStringSet(KEY_BANNED_USER_IDS, currentIds)
+      .putStringSet(KEY_BANNED_USERNAMES, currentHandles)
+      .apply()
+  }
+
+  fun isUserIdBanned(userId: String?): Boolean {
+    if (userId.isNullOrBlank()) return false
+    return prefs.getStringSet(KEY_BANNED_USER_IDS, emptySet())?.contains(userId.trim()) == true
+  }
+
+  fun isUsernameBanned(rawUsername: String?): Boolean {
+    if (rawUsername.isNullOrBlank()) return false
+    val clean = normalizeUsername(rawUsername)
+    return clean.isNotEmpty() &&
+      prefs.getStringSet(KEY_BANNED_USERNAMES, emptySet())?.contains(clean) == true
+  }
+
   private fun loadActiveAccount(): LocalUsernameAccount? {
     val activeHandle = prefs.getString(KEY_ACTIVE_USERNAME, null) ?: return null
     return loadAccountByUsername(activeHandle)
@@ -411,6 +460,8 @@ class LocalAccountStore(context: Context) {
     private const val KEY_ACTIVE_USERNAME = "active_username"
     private const val KEY_ACCOUNT_PREFIX = "account_"
     private const val KEY_MESSAGES_PREFIX = "messages_"
+    private const val KEY_BANNED_USER_IDS = "banned_user_ids"
+    private const val KEY_BANNED_USERNAMES = "banned_usernames"
 
     fun localRoomId(userId: String): String = "local_notes_$userId"
   }

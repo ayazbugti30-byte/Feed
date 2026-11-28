@@ -29,6 +29,7 @@ import com.example.data.firebase.signOutUser
 import com.example.data.local.LocalAccountStore
 import com.example.data.model.PendingOnboardingProfile
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.BannedAccountLockScreen
 import com.example.ui.screens.HomeFeedScreen
 import com.example.ui.screens.LocalSessionScreen
 import com.example.ui.theme.AppThemeMode
@@ -88,24 +89,37 @@ fun AppContent(
     )
   } else if (user == null && localAccount != null) {
     val activeLocal = localAccount!!
-    LocalSessionScreen(
-      account = activeLocal,
-      accountStore = localAccountStore,
-      isDarkTheme = isDarkTheme,
-      onToggleTheme = onToggleTheme,
-      onGoogleSyncConnected = { profile ->
-        pendingOnboarding = profile
-        localAccountStore.signOutActiveSession()
-      },
-      onSignOut = {
-        localAccountStore.signOutActiveSession()
-      },
-    )
+    if (localAccountStore.isUserIdBanned(activeLocal.userId)) {
+      BannedAccountLockScreen(
+        userId = activeLocal.userId,
+        displayName = activeLocal.fullName,
+        username = activeLocal.username,
+        reason = "Account ID strictly banned on this device",
+        onSignOut = {
+          localAccountStore.signOutActiveSession()
+        },
+      )
+    } else {
+      LocalSessionScreen(
+        account = activeLocal,
+        accountStore = localAccountStore,
+        isDarkTheme = isDarkTheme,
+        onToggleTheme = onToggleTheme,
+        onGoogleSyncConnected = { profile ->
+          pendingOnboarding = profile
+          localAccountStore.signOutActiveSession()
+        },
+        onSignOut = {
+          localAccountStore.signOutActiveSession()
+        },
+      )
+    }
   } else {
     val uid = user!!.uid
     key(uid) {
       AuthenticatedChatApp(
         currentUserId = uid,
+        localAccountStore = localAccountStore,
         pendingOnboarding = pendingOnboarding,
         onConsumeOnboarding = { pendingOnboarding = null },
         isDarkTheme = isDarkTheme,
@@ -118,6 +132,7 @@ fun AppContent(
 @Composable
 private fun AuthenticatedChatApp(
   currentUserId: String,
+  localAccountStore: LocalAccountStore,
   pendingOnboarding: PendingOnboardingProfile?,
   onConsumeOnboarding: () -> Unit,
   isDarkTheme: Boolean,
@@ -145,6 +160,7 @@ private fun AuthenticatedChatApp(
               repository = ChatRepository(db),
               messageRepository = UserMessageRepository(db),
               currentUserId = currentUserId,
+              localAccountStore = localAccountStore,
             )
           }
         },

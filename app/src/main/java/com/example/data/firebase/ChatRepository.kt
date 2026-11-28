@@ -3,6 +3,7 @@ package com.example.data.firebase
 import android.content.Context
 import com.example.R
 import com.example.data.model.AdminConfig
+import com.example.data.model.BannedUserRecord
 import com.example.data.model.CallLog
 import com.example.data.model.ChatRoom
 import com.example.data.model.ModerationReport
@@ -19,6 +20,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -74,6 +76,11 @@ class ChatRepository(
       }
 
       val isAdmin = AdminConfig.isAdminEmail(firebaseUser.email)
+      val banRecordSnap = runCatching {
+        db.collection("banned_users").document(uid).get().await()
+      }.getOrNull()
+      val isRecordedBanned = banRecordSnap?.exists() == true
+
       val profileRef = db.collection("public_profiles").document(uid)
       val profileSnap = profileRef.get().await()
       if (!profileSnap.exists()) {
@@ -106,7 +113,7 @@ class ChatRepository(
               "avatarUrl" to avatarUrl,
               "verified" to isAdmin,
               "banned" to false,
-              "online" to true,
+              "online" to !isRecordedBanned,
               "discoverable" to true,
               "lastSeenAt" to FieldValue.serverTimestamp(),
               "createdAt" to FieldValue.serverTimestamp(),
@@ -115,11 +122,17 @@ class ChatRepository(
             .filterValues { it != null }
         profileRef.set(profilePayload).await()
       } else {
+        val existingProfile =
+          profileSnap.toObject(
+            PublicProfile::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        val isProfileBanned = existingProfile?.banned == true || isRecordedBanned
         profileRef
           .update(
             mapOf(
               "verified" to isAdmin,
-              "online" to true,
+              "online" to !isProfileBanned,
               "lastSeenAt" to FieldValue.serverTimestamp(),
               "updatedAt" to FieldValue.serverTimestamp(),
             )
@@ -294,6 +307,73 @@ class ChatRepository(
     )
   }
 
+  fun observeMyProfile(userId: String): Flow<PublicProfile?> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Refusing cross-user own-profile observation." }
+    val path = "public_profiles/$userId"
+    emitAll(
+      db.collection("public_profiles")
+        .document(userId)
+        .snapshots()
+        .map { snapshot ->
+          snapshot.toObject(
+            PublicProfile::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        }
+        .catch { error ->
+          logStreamErrorIfActive(error, OperationType.GET, path, uid)
+          throw error
+        }
+    )
+  }
+
+  fun observeMyBanRecord(userId: String): Flow<BannedUserRecord?> = flow {
+    val uid = requireUserId()
+    check(uid == userId) { "Refusing cross-user ban observation." }
+    val path = "banned_users/$userId"
+    emitAll(
+      db.collection("banned_users")
+        .document(userId)
+        .snapshots()
+        .map { snapshot ->
+          if (!snapshot.exists()) null
+          else
+            snapshot.toObject(
+              BannedUserRecord::class.java,
+              DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )
+        }
+        .catch { error ->
+          logStreamErrorIfActive(error, OperationType.GET, path, uid)
+          throw error
+        }
+    )
+  }
+
+  fun observeBannedUsers(): Flow<List<BannedUserRecord>> = flow {
+    val uid = requireUserId()
+    val path = "banned_users"
+    emitAll(
+      db.collection(path)
+        .snapshots()
+        .map { snapshot ->
+          snapshot
+            .toObjects(
+              BannedUserRecord::class.java,
+              DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )
+            .sortedByDescending {
+              (it.bannedAt ?: it.updatedAt ?: Timestamp(0, 0)).toDate().time
+            }
+        }
+        .catch { error ->
+          logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+          throw error
+        }
+    )
+  }
+
   fun observePrivateSettings(userId: String): Flow<UserPrivate?> = flow {
     val uid = requireUserId()
     check(uid == userId) { "Refusing cross-user private settings observation." }
@@ -399,11 +479,13 @@ class ChatRepository(
       requireUserId()
       val normalized = query.trim().removePrefix("@").lowercase()
       require(normalized.isNotEmpty()) { "Enter a username to search." }
+      val baseQuery = db.collection(path).whereEqualTo("discoverable", true)
       val snap =
-        db.collection(path)
-          .whereEqualTo("discoverable", true)
-          .get()
-          .await()
+        try {
+          baseQuery.get(Source.SERVER).await()
+        } catch (_: Exception) {
+          baseQuery.get().await()
+        }
       val profiles =
         snap.toObjects(
           PublicProfile::class.java,
@@ -418,6 +500,61 @@ class ChatRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.LIST, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun fetchFreshProfile(userId: String): Result<PublicProfile?> {
+    val path = "public_profiles/$userId"
+    return try {
+      requireUserId()
+      require(userId.isNotBlank()) { "User ID is required." }
+      val docRef = db.collection("public_profiles").document(userId)
+      val snap =
+        try {
+          docRef.get(Source.SERVER).await()
+        } catch (_: Exception) {
+          docRef.get().await()
+        }
+      val profile =
+        if (snap.exists()) {
+          snap.toObject(
+            PublicProfile::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        } else null
+      Result.success(profile)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.GET, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun verifyUserBanStatus(userId: String): Result<Boolean> {
+    val path = "public_profiles/$userId"
+    return try {
+      requireUserId()
+      if (userId.isBlank()) return Result.success(false)
+      val profileDocRef = db.collection("public_profiles").document(userId)
+      val profileSnap =
+        runCatching { profileDocRef.get(Source.SERVER).await() }
+          .getOrElse { runCatching { profileDocRef.get().await() }.getOrNull() }
+      val profileBanned =
+        profileSnap?.exists() == true && profileSnap.getBoolean("banned") == true
+
+      val banDocRef = db.collection("banned_users").document(userId)
+      val banSnap =
+        runCatching { banDocRef.get(Source.SERVER).await() }
+          .getOrElse { runCatching { banDocRef.get().await() }.getOrNull() }
+      val strictIdBanned = banSnap?.exists() == true
+
+      Result.success(profileBanned || strictIdBanned)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.GET, path)
       Result.failure(e)
     }
   }
@@ -502,8 +639,12 @@ class ChatRepository(
       check(uid == userId) { "Cannot edit another user's banner." }
       val cleanBanner = bannerUrl.trim().take(120_000)
       require(cleanBanner.isNotEmpty()) { "Banner image cannot be empty." }
-      db.collection("public_profiles")
-        .document(uid)
+      val profileRef = db.collection("public_profiles").document(uid)
+      val currentSnap = profileRef.get().await()
+      if (!currentSnap.exists()) {
+        auth.currentUser?.let { ensureUserBootstrap(it) }
+      }
+      profileRef
         .update(
           mapOf(
             "bannerUrl" to cleanBanner,
@@ -624,6 +765,15 @@ class ChatRepository(
         "Select another user to chat with."
       }
 
+      val isMyAccountBanned = verifyUserBanStatus(uid).getOrDefault(false)
+      if (isMyAccountBanned) {
+        return Result.failure(IllegalStateException("This account/chat is banned"))
+      }
+      val isPeerBanned = verifyUserBanStatus(peer.userId).getOrDefault(peer.banned)
+      if (isPeerBanned) {
+        return Result.failure(IllegalStateException("This account/chat is banned"))
+      }
+
       val peerToken = "${peer.username.lowercase()}#${peer.usernameVersion.coerceAtLeast(1L)}"
       val myToken =
         myProfile?.let {
@@ -632,12 +782,17 @@ class ChatRepository(
 
       val roomRef = db.collection("chat_rooms").document(roomId)
       val existingSnap =
-        db.collection("chat_rooms")
-          .whereArrayContains("memberUids", uid)
-          .get()
-          .await()
-          .documents
-          .firstOrNull { it.id == roomId }
+        runCatching { roomRef.get(Source.SERVER).await() }
+          .getOrElse {
+            runCatching {
+              db.collection("chat_rooms")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+                .documents
+                .firstOrNull { it.id == roomId }
+            }.getOrNull()
+          }
       if (existingSnap != null && existingSnap.exists()) {
         val room =
           existingSnap.toObject(
@@ -1004,29 +1159,65 @@ class ChatRepository(
     targetUserId: String,
     banned: Boolean,
     reportId: String? = null,
+    reason: String? = null,
   ): Result<Unit> {
     val path = "public_profiles/$targetUserId"
     return try {
       val uid = requireUserId()
       val reviewerEmail = auth.currentUser?.email ?: "admin"
-      require(targetUserId.isNotBlank() && targetUserId != uid) {
+      val cleanTargetId = targetUserId.trim().take(128)
+      require(cleanTargetId.isNotBlank() && cleanTargetId != uid) {
         "Cannot ban your own account."
       }
 
-      db.collection("public_profiles")
-        .document(targetUserId)
-        .update(
-          mapOf(
-            "banned" to banned,
-            "updatedAt" to FieldValue.serverTimestamp(),
+      val targetProfileRef = db.collection("public_profiles").document(cleanTargetId)
+      val targetProfileSnap = runCatching { targetProfileRef.get().await() }.getOrNull()
+      val targetProfile =
+        targetProfileSnap
+          ?.takeIf { it.exists() }
+          ?.toObject(
+            PublicProfile::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
           )
-        )
-        .await()
+
+      if (targetProfileSnap?.exists() == true) {
+        targetProfileRef
+          .update(
+            mapOf(
+              "banned" to banned,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+
+      val bannedUserRef = db.collection("banned_users").document(cleanTargetId)
+      if (banned) {
+        val cleanReason =
+          reason?.trim()?.take(400)?.takeIf { it.isNotEmpty() }
+            ?: "Strictly suspended by moderation control panel"
+        val banPayload =
+          mapOf(
+              "userId" to cleanTargetId,
+              "displayName" to
+                (targetProfile?.displayName?.takeIf { it.isNotBlank() }
+                  ?: "Account ${cleanTargetId.take(8)}"),
+              "username" to targetProfile?.username?.takeIf { it.isNotBlank() },
+              "reason" to cleanReason,
+              "bannedBy" to reviewerEmail.take(120),
+              "bannedAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            .filterValues { it != null }
+        bannedUserRef.set(banPayload).await()
+      } else {
+        runCatching { bannedUserRef.delete().await() }
+      }
 
       val nextStatus =
         if (banned) ModerationReport.STATUS_BANNED else ModerationReport.STATUS_RECOVERED
       val matchingReports =
-        db.collection("reports").whereEqualTo("targetUserId", targetUserId).get().await()
+        db.collection("reports").whereEqualTo("targetUserId", cleanTargetId).get().await()
       val reportIdsToUpdate =
         (matchingReports.documents.map { it.id } + listOfNotNull(reportId)).distinct()
       reportIdsToUpdate.forEach { id ->

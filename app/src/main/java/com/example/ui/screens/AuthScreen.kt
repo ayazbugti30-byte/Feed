@@ -527,7 +527,7 @@ fun AuthScreen(
             OutlinedTextField(
               value = loginUsername,
               onValueChange = { loginUsername = it.take(40) },
-              placeholder = { Text("@ayaz_bugti") },
+              placeholder = { Text("@username") },
               leadingIcon = {
                 Icon(Icons.Filled.AlternateEmail, contentDescription = null, tint = PrimaryBlue)
               },

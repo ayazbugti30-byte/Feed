@@ -6,9 +6,13 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -27,7 +31,7 @@ suspend fun encodeImageUriToDataUrl(
   context: Context,
   uri: Uri,
   maxDimPx: Int = 720,
-  maxChars: Int = 115_000,
+  maxChars: Int = 110_000,
 ): String? =
   withContext(Dispatchers.IO) {
     runCatching {
@@ -52,7 +56,7 @@ suspend fun encodeImageUriToDataUrl(
           } ?: return@runCatching null
 
         val maxSide = max(decoded.width, decoded.height)
-        val scaled =
+        val baseScaled =
           if (maxSide > maxDimPx) {
             val scale = maxDimPx.toFloat() / maxSide.toFloat()
             val targetW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
@@ -64,36 +68,34 @@ suspend fun encodeImageUriToDataUrl(
             decoded
           }
 
-        var quality = 78
+        val scaleFactors = listOf(1.0f, 0.72f, 0.50f, 0.35f, 0.25f)
+        val qualitySteps = listOf(80, 66, 52, 38)
         var encodedDataUrl: String? = null
-        while (quality >= 28) {
-          val baos = ByteArrayOutputStream()
-          scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-          val bytes = baos.toByteArray()
-          val candidate =
-            "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
-          if (candidate.length <= maxChars) {
-            encodedDataUrl = candidate
-            break
+
+        outer@ for (factor in scaleFactors) {
+          val candidateBmp =
+            if (factor >= 0.99f) {
+              baseScaled
+            } else {
+              val w = (baseScaled.width * factor).roundToInt().coerceAtLeast(1)
+              val h = (baseScaled.height * factor).roundToInt().coerceAtLeast(1)
+              Bitmap.createScaledBitmap(baseScaled, w, h, true)
+            }
+          for (q in qualitySteps) {
+            val baos = ByteArrayOutputStream()
+            candidateBmp.compress(Bitmap.CompressFormat.JPEG, q, baos)
+            val candidate =
+              "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+            if (candidate.length <= maxChars) {
+              encodedDataUrl = candidate
+              if (candidateBmp !== baseScaled) candidateBmp.recycle()
+              break@outer
+            }
           }
-          quality -= 12
+          if (candidateBmp !== baseScaled) candidateBmp.recycle()
         }
 
-        if (encodedDataUrl == null) {
-          val tinyW = (scaled.width * 0.6f).roundToInt().coerceAtLeast(1)
-          val tinyH = (scaled.height * 0.6f).roundToInt().coerceAtLeast(1)
-          val tiny = Bitmap.createScaledBitmap(scaled, tinyW, tinyH, true)
-          val baos = ByteArrayOutputStream()
-          tiny.compress(Bitmap.CompressFormat.JPEG, 55, baos)
-          val candidate =
-            "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-          if (candidate.length <= maxChars) {
-            encodedDataUrl = candidate
-          }
-          if (tiny !== scaled) tiny.recycle()
-        }
-
-        scaled.recycle()
+        baseScaled.recycle()
         encodedDataUrl
       }
       .getOrNull()
@@ -108,8 +110,17 @@ private fun decodeDataImageBitmap(dataUrl: String): ImageBitmap? =
     }
     .getOrNull()
 
+fun bannerPresetGradientColors(model: String): List<Color>? =
+  when (model) {
+    "preset:banner_royal" -> listOf(Color(0xFF1E3A8A), Color(0xFF2563EB), Color(0xFF38BDF8))
+    "preset:banner_ocean" -> listOf(Color(0xFF0F766E), Color(0xFF06B6D4), Color(0xFF3B82F6))
+    "preset:banner_sunset" -> listOf(Color(0xFF7C3AED), Color(0xFFEC4899), Color(0xFFF59E0B))
+    "preset:banner_midnight" -> listOf(Color(0xFF0F172A), Color(0xFF1E293B), Color(0xFF3B82F6))
+    else -> null
+  }
+
 /**
- * Renders both synced Base64 `data:image/...` strings and standard `https://` / `content://` image URIs.
+ * Renders preset gradients, synced Base64 `data:image/...` strings, and standard `https://` / `content://` URIs.
  */
 @Composable
 fun CloudSafeImage(
@@ -119,6 +130,12 @@ fun CloudSafeImage(
   modifier: Modifier = Modifier,
 ) {
   if (model.isNullOrBlank()) return
+
+  val presetColors = bannerPresetGradientColors(model)
+  if (presetColors != null) {
+    Box(modifier = modifier.background(Brush.linearGradient(presetColors)))
+    return
+  }
 
   if (model.startsWith("data:image", ignoreCase = true)) {
     val bitmap = remember(model) { decodeDataImageBitmap(model) }
@@ -139,3 +156,4 @@ fun CloudSafeImage(
     )
   }
 }
+

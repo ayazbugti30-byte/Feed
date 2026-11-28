@@ -132,6 +132,10 @@ fun HomeFeedScreen(
   val currentUserEmail by viewModel.currentUserEmail.collectAsStateWithLifecycle()
   val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
   val moderationReportsState by viewModel.moderationReports.collectAsStateWithLifecycle()
+  val bannedUsersState by viewModel.bannedUsers.collectAsStateWithLifecycle()
+  val effectiveMyProfile by viewModel.effectiveMyProfile.collectAsStateWithLifecycle()
+  val isStrictIdBanned by viewModel.isStrictIdBanned.collectAsStateWithLifecycle()
+  val myBanRecord by viewModel.myBanRecord.collectAsStateWithLifecycle()
   val activeMessagesState by chatViewModel.messages.collectAsStateWithLifecycle()
   val isAppUnlockedThisSession by viewModel.isAppUnlockedThisSession.collectAsStateWithLifecycle()
   val isAdminAlertsChatOpen by viewModel.isAdminAlertsChatOpen.collectAsStateWithLifecycle()
@@ -168,20 +172,22 @@ fun HomeFeedScreen(
   var showStoryCreatorDialog by remember { mutableStateOf(false) }
   var showUsernamePopup by remember { mutableStateOf(false) }
   var showAdminModerationModal by remember { mutableStateOf(false) }
-  var compactPopupReport by remember { mutableStateOf<ModerationReport?>(null) }
+  var selectedReportForModal by remember { mutableStateOf<ModerationReport?>(null) }
   var reportTarget by remember { mutableStateOf<ReportTarget?>(null) }
   var viewingStoryId by remember { mutableStateOf<String?>(null) }
   var isCallMinimized by remember(activeVoiceCall?.id) { mutableStateOf(false) }
 
   val profilesList = (profilesState as? UiState.Success)?.data.orEmpty()
   val profilesById = remember(profilesList) { profilesList.associateBy { it.userId } }
-  val myProfile = profilesById[viewModel.currentUserId]
+  val myProfile = effectiveMyProfile ?: profilesById[viewModel.currentUserId]
   val fallbackName = Firebase.auth.currentUser?.displayName ?: "Chat User"
   val liveStories = (statusesState as? UiState.Success)?.data.orEmpty()
   val myActiveStory = liveStories.firstOrNull { it.userId == viewModel.currentUserId }
   val activeViewingStory = viewingStoryId?.let { id -> liveStories.firstOrNull { it.id == id } }
   val chatRoomsList = (chatRoomsState as? UiState.Success)?.data.orEmpty()
   val moderationReportsList = (moderationReportsState as? UiState.Success)?.data.orEmpty()
+  val bannedUsersList = (bannedUsersState as? UiState.Success)?.data.orEmpty()
+  val bannedIdsSet = remember(bannedUsersList) { bannedUsersList.map { it.userId }.toSet() }
   val latestPendingOnlyReport =
     moderationReportsList.firstOrNull { it.status == ModerationReport.STATUS_PENDING }
   val latestPendingReport = latestPendingOnlyReport ?: moderationReportsList.firstOrNull()
@@ -189,15 +195,28 @@ fun HomeFeedScreen(
     moderationReportsList.count { it.status == ModerationReport.STATUS_PENDING }
   var lastAutoTriggeredReportId by remember { mutableStateOf<String?>(null) }
 
+  if (isStrictIdBanned) {
+    BannedAccountLockScreen(
+      userId = viewModel.currentUserId,
+      displayName = myProfile?.displayName ?: fallbackName,
+      username = myProfile?.username,
+      reason = myBanRecord?.reason,
+      onSignOut = onSignOut,
+      modifier = modifier,
+    )
+    return
+  }
+
   LaunchedEffect(isAdmin, latestPendingOnlyReport?.id) {
     val pending = latestPendingOnlyReport ?: return@LaunchedEffect
     if (isAdmin && pending.id != lastAutoTriggeredReportId) {
       lastAutoTriggeredReportId = pending.id
+      selectedReportForModal = pending
       showAdminModerationModal = true
     }
   }
 
-  LaunchedEffect(activeRoom?.id, profilesList) {
+  LaunchedEffect(activeRoom?.id, profilesList, bannedIdsSet) {
     val room = activeRoom ?: return@LaunchedEffect
     if (viewModel.isRoomOrPeerBanned(room)) {
       viewModel.closeRoom()
@@ -218,7 +237,10 @@ fun HomeFeedScreen(
         profilesById = profilesById,
         isBusy = isActionBusy,
         onBack = { viewModel.closeAdminAlertsChat() },
-        onOpenFullModerationModal = { showAdminModerationModal = true },
+        onOpenFullModerationModal = {
+          selectedReportForModal = null
+          showAdminModerationModal = true
+        },
         onIgnoreReport = { reportId -> viewModel.ignoreReport(reportId) },
         onBanUser = { targetUid, reportId -> viewModel.banUser(targetUid, reportId) },
         onRecoverUser = { targetUid, reportId -> viewModel.recoverUser(targetUid, reportId) },
@@ -236,7 +258,13 @@ fun HomeFeedScreen(
           profiles = profilesList,
           chatRooms = chatRoomsList,
           isBusy = isActionBusy,
-          onDismiss = { showAdminModerationModal = false },
+          bannedUsers = bannedUsersList,
+          initialReport = selectedReportForModal,
+          onBanByIdOrHandle = { query, reason -> viewModel.banUserByIdOrHandle(query, reason) },
+          onDismiss = {
+            showAdminModerationModal = false
+            selectedReportForModal = null
+          },
           onIgnoreReport = { reportId -> viewModel.ignoreReport(reportId) },
           onBanUser = { targetUid, reportId -> viewModel.banUser(targetUid, reportId) },
           onRecoverUser = { targetUid, reportId -> viewModel.recoverUser(targetUid, reportId) },
@@ -527,7 +555,10 @@ fun HomeFeedScreen(
               Row(verticalAlignment = Alignment.CenterVertically) {
                 Box {
                   IconButton(
-                    onClick = { showAdminModerationModal = true },
+                    onClick = {
+                      selectedReportForModal = null
+                      showAdminModerationModal = true
+                    },
                     modifier = Modifier.testTag("top_admin_moderation_button"),
                   ) {
                     Icon(
@@ -602,6 +633,7 @@ fun HomeFeedScreen(
                       },
                       onClick = {
                         showOverflowMenu = false
+                        selectedReportForModal = null
                         showAdminModerationModal = true
                       },
                     )
@@ -718,12 +750,16 @@ fun HomeFeedScreen(
                     selectedTab = selectedTab,
                     currentUserId = viewModel.currentUserId,
                     profilesById = profilesById,
+                    bannedIds = bannedIdsSet,
                     searchQuery = searchQuery,
                     isAdmin = isAdmin,
                     pendingModerationCount = pendingModerationCount,
                     latestModerationReport = latestPendingReport,
                     onOpenAdminAlertsChat = { viewModel.openAdminAlertsChat() },
-                    onQuickActionReport = { report -> compactPopupReport = report },
+                    onQuickActionReport = { report ->
+                      selectedReportForModal = report
+                      showAdminModerationModal = true
+                    },
                     onOpenRoom = { viewModel.openRoom(it) },
                     onAddStoryClick = { showStoryCreatorDialog = true },
                     onStoryClick = { story ->
@@ -829,6 +865,7 @@ fun HomeFeedScreen(
                 },
                 onSaveBanner = { bannerUrl -> viewModel.updateBanner(bannerUrl) },
                 onSaveDob = { dob -> viewModel.updateDateOfBirth(dob) },
+                onShowFeedback = { msg -> viewModel.showFeedback(msg) },
                 onUpdateSecuritySettings = { fingerprint, passkey, appLock, pin, label ->
                   viewModel.updateSecuritySettings(fingerprint, passkey, appLock, pin, label)
                 },
@@ -892,7 +929,13 @@ fun HomeFeedScreen(
       profiles = profilesList,
       chatRooms = chatRoomsList,
       isBusy = isActionBusy,
-      onDismiss = { showAdminModerationModal = false },
+      bannedUsers = bannedUsersList,
+      initialReport = selectedReportForModal,
+      onBanByIdOrHandle = { query, reason -> viewModel.banUserByIdOrHandle(query, reason) },
+      onDismiss = {
+        showAdminModerationModal = false
+        selectedReportForModal = null
+      },
       onIgnoreReport = { reportId -> viewModel.ignoreReport(reportId) },
       onBanUser = { targetUid, reportId -> viewModel.banUser(targetUid, reportId) },
       onRecoverUser = { targetUid, reportId -> viewModel.recoverUser(targetUid, reportId) },
@@ -915,20 +958,6 @@ fun HomeFeedScreen(
         )
         reportTarget = null
       },
-    )
-  }
-
-  compactPopupReport?.let { alert ->
-    val liveAlert = moderationReportsList.firstOrNull { it.id == alert.id } ?: alert
-    CompactAlertActionDialog(
-      report = liveAlert,
-      isTargetBanned = profilesById[liveAlert.targetUserId]?.banned == true,
-      isTargetSelf = liveAlert.targetUserId == viewModel.currentUserId,
-      isBusy = isActionBusy,
-      onDismiss = { compactPopupReport = null },
-      onIgnore = { viewModel.ignoreReport(liveAlert.id) },
-      onBan = { viewModel.banUser(liveAlert.targetUserId, liveAlert.id) },
-      onRecover = { viewModel.recoverUser(liveAlert.targetUserId, liveAlert.id) },
     )
   }
 
@@ -1007,6 +1036,7 @@ private fun RoomsFeedContent(
   selectedTab: FeedFilterTab,
   currentUserId: String,
   profilesById: Map<String, PublicProfile>,
+  bannedIds: Set<String> = emptySet(),
   searchQuery: String,
   isAdmin: Boolean,
   pendingModerationCount: Int,
@@ -1106,11 +1136,14 @@ private fun RoomsFeedContent(
                   room.memberUids.firstOrNull { it != currentUserId }
                 } else null
               val peerProfile = otherUid?.let { profilesById[it] }
-              val myProfileBanned = profilesById[currentUserId]?.banned == true
+              val myProfileBanned =
+                profilesById[currentUserId]?.banned == true || currentUserId in bannedIds
               val isRoomBanned =
                 myProfileBanned ||
-                  (room.type == ChatRoom.TYPE_DIRECT && peerProfile?.banned == true) ||
-                  (room.type == ChatRoom.TYPE_GROUP && profilesById[room.createdBy]?.banned == true)
+                  (room.type == ChatRoom.TYPE_DIRECT &&
+                    (peerProfile?.banned == true || (otherUid != null && otherUid in bannedIds))) ||
+                  (room.type == ChatRoom.TYPE_GROUP &&
+                    (profilesById[room.createdBy]?.banned == true || room.createdBy in bannedIds))
               val isPeerVerified =
                 room.type == ChatRoom.TYPE_DIRECT &&
                   peerProfile != null &&

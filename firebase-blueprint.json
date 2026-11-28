@@ -520,6 +520,21 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "BannedUserRecord": {
+      "title": "BannedUserRecord",
+      "description": "Strict account ID ban registry enforced across Firestore rules and client sessions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Strictly banned user ID matching document ID." },
+        "displayName": { "type": "string", "description": "Display name of the banned account." },
+        "username": { "type": "string", "description": "Optional handle of the banned account." },
+        "reason": { "type": "string", "description": "Reason for the strict ban." },
+        "bannedBy": { "type": "string", "description": "Email or identifier of moderator who issued the ban." },
+        "bannedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when banned." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when last updated." }
+      },
+      "required": ["userId", "displayName", "bannedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -554,6 +569,10 @@
     "/voice_calls/{callId}": {
       "schema": { "$ref": "#/entities/VoiceCallSession" },
       "description": "Real-time Firebase-synced voice call signaling and mute/speaker state."
+    },
+    "/banned_users/{userId}": {
+      "schema": { "$ref": "#/entities/BannedUserRecord" },
+      "description": "Strict ID ban records synced live to the admin moderation panel and client lockout checks."
     }
   }
 }

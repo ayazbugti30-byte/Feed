@@ -5,7 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.ChatRepository
 import com.example.data.firebase.UserMessageRepository
+import com.example.data.local.LocalAccountStore
 import com.example.data.model.AdminConfig
+import com.example.data.model.BannedUserRecord
 import com.example.data.model.CallLog
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatRoom
@@ -60,6 +62,7 @@ class ChatFeedViewModel(
   private val repository: ChatRepository,
   private val messageRepository: UserMessageRepository,
   val currentUserId: String,
+  private val localAccountStore: LocalAccountStore? = null,
 ) : ViewModel() {
 
   private val _selectedTab = MutableStateFlow(FeedFilterTab.CHATS)
@@ -95,6 +98,8 @@ class ChatFeedViewModel(
   private val _pendingOutgoingCall = MutableStateFlow<VoiceCallSession?>(null)
   private val _callStartWithVideo = MutableStateFlow(false)
   val callStartWithVideo: StateFlow<Boolean> = _callStartWithVideo.asStateFlow()
+
+  private val _optimisticBannerUrl = MutableStateFlow<String?>(null)
 
   private var typingClearJob: Job? = null
   private var activeTypingRoomId: String? = null
@@ -155,6 +160,90 @@ class ChatFeedViewModel(
     repository
       .observePublicProfiles()
       .toUiState("Failed to load people directory")
+
+  private val myProfileDirect: StateFlow<PublicProfile?> =
+    repository
+      .observeMyProfile(currentUserId)
+      .catch { emit(null) }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null,
+      )
+
+  val myBanRecord: StateFlow<BannedUserRecord?> =
+    repository
+      .observeMyBanRecord(currentUserId)
+      .catch { emit(null) }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null,
+      )
+
+  val bannedUsers: StateFlow<UiState<List<BannedUserRecord>>> =
+    repository
+      .observeBannedUsers()
+      .toUiState("Failed to load banned users feed")
+
+  val effectiveMyProfile: StateFlow<PublicProfile?> =
+    combine(publicProfiles, myProfileDirect, _optimisticBannerUrl) { profilesState, direct, optimisticBanner ->
+        val listMatch =
+          (profilesState as? UiState.Success)?.data?.firstOrNull { it.userId == currentUserId }
+        val base = direct ?: listMatch
+        if (!optimisticBanner.isNullOrBlank()) {
+          if (base != null) {
+            base.copy(bannerUrl = optimisticBanner)
+          } else {
+            val user = Firebase.auth.currentUser
+            PublicProfile(
+              userId = currentUserId,
+              displayName = user?.displayName?.takeIf { it.isNotBlank() } ?: "Chat User",
+              username = user?.email?.substringBefore("@").orEmpty().ifBlank { "user" },
+              bannerUrl = optimisticBanner,
+            )
+          }
+        } else {
+          base
+        }
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null,
+      )
+
+  val isStrictIdBanned: StateFlow<Boolean> =
+    combine(myProfileDirect, myBanRecord, publicProfiles) { direct, banRecord, profilesState ->
+        val listMatch =
+          (profilesState as? UiState.Success)?.data?.firstOrNull { it.userId == currentUserId }
+        val activeProfile = direct ?: listMatch
+        val backendBanned = (activeProfile?.banned == true) || (banRecord != null)
+        if (backendBanned) {
+          localAccountStore?.markUserIdBanned(
+            userId = currentUserId,
+            username = activeProfile?.username ?: banRecord?.username,
+            banned = true,
+          )
+          _activeRoom.value = null
+          _isAdminAlertsChatOpen.value = false
+          true
+        } else if (activeProfile != null) {
+          localAccountStore?.markUserIdBanned(
+            userId = currentUserId,
+            username = activeProfile.username,
+            banned = false,
+          )
+          false
+        } else {
+          localAccountStore?.isUserIdBanned(currentUserId) == true
+        }
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = localAccountStore?.isUserIdBanned(currentUserId) == true,
+      )
 
   val privateSettings: StateFlow<UiState<UserPrivate?>> =
     repository
@@ -276,6 +365,10 @@ class ChatFeedViewModel(
   }
 
   fun isMyAccountBanned(): Boolean {
+    if (isStrictIdBanned.value) return true
+    if (myBanRecord.value != null) return true
+    val direct = myProfileDirect.value
+    if (direct != null) return direct.banned
     val profiles = (publicProfiles.value as? UiState.Success)?.data.orEmpty()
     return profiles.firstOrNull { it.userId == currentUserId }?.banned == true
   }
@@ -284,12 +377,14 @@ class ChatFeedViewModel(
     if (isMyAccountBanned()) return true
     val profiles = (publicProfiles.value as? UiState.Success)?.data.orEmpty()
     val byId = profiles.associateBy { it.userId }
+    val bannedIds = (bannedUsers.value as? UiState.Success)?.data.orEmpty().map { it.userId }.toSet()
     return when (room.type) {
       ChatRoom.TYPE_DIRECT -> {
         val otherUid = room.memberUids.firstOrNull { it != currentUserId }
-        otherUid != null && byId[otherUid]?.banned == true
+        otherUid != null && (byId[otherUid]?.banned == true || otherUid in bannedIds)
       }
-      ChatRoom.TYPE_GROUP -> byId[room.createdBy]?.banned == true
+      ChatRoom.TYPE_GROUP ->
+        byId[room.createdBy]?.banned == true || room.createdBy in bannedIds
       else -> false
     }
   }
@@ -390,13 +485,18 @@ class ChatFeedViewModel(
   }
 
   fun startDirectChat(peer: PublicProfile) {
-    if (peer.banned || isMyAccountBanned()) {
-      _feedbackMessage.value = BANNED_CHAT_MESSAGE
-      return
-    }
     val myProfile = currentMyProfile()
     viewModelScope.launch {
       _isActionBusy.value = true
+      val isMeBanned =
+        repository.verifyUserBanStatus(currentUserId).getOrDefault(isMyAccountBanned())
+      val isPeerBanned =
+        repository.verifyUserBanStatus(peer.userId).getOrDefault(peer.banned)
+      if (isMeBanned || isPeerBanned) {
+        _feedbackMessage.value = BANNED_CHAT_MESSAGE
+        _isActionBusy.value = false
+        return@launch
+      }
       repository
         .createOrOpenDirectRoom(
           userId = currentUserId,
@@ -423,104 +523,81 @@ class ChatFeedViewModel(
       return
     }
 
-    fun handleMatchedProfile(profile: PublicProfile) {
-      if (profile.userId == currentUserId) {
-        _usernamePopupError.value = "You cannot add your own username (@${profile.username})."
-        return
-      }
-      if (profile.banned || isMyAccountBanned()) {
-        _usernamePopupError.value = BANNED_CHAT_MESSAGE
-        _feedbackMessage.value = BANNED_CHAT_MESSAGE
-        return
-      }
+    viewModelScope.launch {
+      _isActionBusy.value = true
+      try {
+        val cachedProfiles = (publicProfiles.value as? UiState.Success)?.data.orEmpty()
+        val liveLookupResult = repository.findProfileByUsername(cleanHandle)
+        val matchedProfile =
+          if (liveLookupResult.isSuccess) {
+            liveLookupResult.getOrNull()
+              ?: cachedProfiles.firstOrNull { it.username.equals(cleanHandle, ignoreCase = true) }
+          } else {
+            cachedProfiles.firstOrNull { it.username.equals(cleanHandle, ignoreCase = true) }
+          }
 
-      val myProfile = currentMyProfile()
-      val roomId = ChatRepository.directRoomIdFor(currentUserId, profile.userId)
-      val existingRoom = (chatRooms.value as? UiState.Success)?.data?.firstOrNull { it.id == roomId }
-      val peerToken = "${profile.username.lowercase()}#${profile.usernameVersion.coerceAtLeast(1L)}"
-      if (existingRoom != null) {
-        val recordedToken = existingRoom.addedHandles[currentUserId]
-        if (recordedToken == peerToken || (recordedToken == null && profile.usernameVersion <= 1L)) {
-          _usernamePopupError.value = "@${profile.username} is already added in chat."
-          return
+        if (matchedProfile == null) {
+          _usernamePopupError.value =
+            if (liveLookupResult.isFailure && cachedProfiles.isEmpty()) {
+              liveLookupResult.exceptionOrNull()?.localizedMessage ?: "Username search failed"
+            } else {
+              "Username @$cleanHandle does not exist."
+            }
+          return@launch
         }
-      }
 
-      val sorted = listOf(currentUserId, profile.userId).sorted()
-      val myToken =
-        myProfile?.let { "${it.username.lowercase()}#${it.usernameVersion.coerceAtLeast(1L)}" } ?: ""
-      val initialHandles =
-        buildMap {
-          put(currentUserId, peerToken)
-          if (myToken.isNotBlank()) put(profile.userId, myToken)
+        if (matchedProfile.userId == currentUserId) {
+          _usernamePopupError.value = "You cannot add your own username (@${matchedProfile.username})."
+          return@launch
         }
-      val optimisticRoom =
-        existingRoom?.copy(
-          addedHandles = existingRoom.addedHandles + (currentUserId to peerToken),
-          title = profile.displayName.take(60).ifBlank { "Direct Chat" },
-          avatarUrl = profile.avatarUrl ?: existingRoom.avatarUrl,
-        )
-          ?: ChatRoom(
-            id = roomId,
-            type = ChatRoom.TYPE_DIRECT,
-            title = profile.displayName.take(60).ifBlank { "Direct Chat" },
-            avatarUrl = profile.avatarUrl,
-            createdBy = currentUserId,
-            memberUids = sorted,
-            visibility = ChatRoom.VISIBILITY_PRIVATE,
-            addedHandles = initialHandles,
-            lastMessageText = "Say hello!",
-            lastMessageSenderName = "Chat Feed",
-          )
 
-      _usernamePopupError.value = null
-      _isAdminAlertsChatOpen.value = false
-      _activeRoom.value = optimisticRoom
-      onSuccessClose()
+        val myBanned =
+          repository.verifyUserBanStatus(currentUserId).getOrDefault(isMyAccountBanned())
+        val peerBanned =
+          repository.verifyUserBanStatus(matchedProfile.userId).getOrDefault(matchedProfile.banned)
+        if (myBanned || peerBanned) {
+          _usernamePopupError.value = BANNED_CHAT_MESSAGE
+          _feedbackMessage.value = BANNED_CHAT_MESSAGE
+          return@launch
+        }
 
-      viewModelScope.launch {
+        val myProfile = currentMyProfile()
+        val roomId = ChatRepository.directRoomIdFor(currentUserId, matchedProfile.userId)
+        val existingRoom = (chatRooms.value as? UiState.Success)?.data?.firstOrNull { it.id == roomId }
+        val peerToken =
+          "${matchedProfile.username.lowercase()}#${matchedProfile.usernameVersion.coerceAtLeast(1L)}"
+        if (existingRoom != null) {
+          val recordedToken = existingRoom.addedHandles[currentUserId]
+          if (
+            recordedToken == peerToken ||
+              (recordedToken == null && matchedProfile.usernameVersion <= 1L)
+          ) {
+            _usernamePopupError.value = "@${matchedProfile.username} is already added in chat."
+            return@launch
+          }
+        }
+
         repository
           .createOrOpenDirectRoom(
             userId = currentUserId,
-            peer = profile,
+            peer = matchedProfile,
             myProfile = myProfile,
             enforceDuplicateHandleCheck = true,
           )
           .onSuccess { confirmedRoom ->
-            if (_activeRoom.value?.id == confirmedRoom.id) {
-              _activeRoom.value = confirmedRoom
-            }
+            _usernamePopupError.value = null
+            _isAdminAlertsChatOpen.value = false
+            _activeRoom.value = confirmedRoom
+            onSuccessClose()
           }
           .onFailure { err ->
-            _feedbackMessage.value = err.localizedMessage ?: "Unable to sync chat"
+            val msg = err.localizedMessage ?: "Unable to add user to chat"
+            _usernamePopupError.value = msg
+            _feedbackMessage.value = msg
           }
+      } finally {
+        _isActionBusy.value = false
       }
-    }
-
-    val cachedProfiles = (publicProfiles.value as? UiState.Success)?.data
-    if (cachedProfiles != null) {
-      val matched = cachedProfiles.firstOrNull { it.username.equals(cleanHandle, ignoreCase = true) }
-      if (matched == null) {
-        _usernamePopupError.value = "Username @$cleanHandle does not exist."
-      } else {
-        handleMatchedProfile(matched)
-      }
-      return
-    }
-
-    viewModelScope.launch {
-      repository
-        .findProfileByUsername(cleanHandle)
-        .onSuccess { profile ->
-          if (profile == null) {
-            _usernamePopupError.value = "Username @$cleanHandle does not exist."
-          } else {
-            handleMatchedProfile(profile)
-          }
-        }
-        .onFailure { err ->
-          _usernamePopupError.value = err.localizedMessage ?: "Username search failed"
-        }
     }
   }
 
@@ -598,12 +675,17 @@ class ChatFeedViewModel(
     bannerUrl: String? = null,
     dateOfBirth: String? = null,
   ) {
+    val cleanBanner = bannerUrl?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanBanner != null) {
+      _optimisticBannerUrl.value = cleanBanner
+    }
     viewModelScope.launch {
       _isActionBusy.value = true
       repository
         .updateProfile(currentUserId, displayName, username, bio, avatarUrl, bannerUrl, dateOfBirth)
         .onSuccess { _feedbackMessage.value = "Profile synced to cloud" }
         .onFailure { err ->
+          if (cleanBanner != null) _optimisticBannerUrl.value = null
           _feedbackMessage.value = err.localizedMessage ?: "Could not update profile"
         }
       _isActionBusy.value = false
@@ -611,12 +693,19 @@ class ChatFeedViewModel(
   }
 
   fun updateBanner(bannerUrl: String) {
+    val cleanBanner = bannerUrl.trim()
+    if (cleanBanner.isEmpty()) {
+      _feedbackMessage.value = "Select a banner photo or enter a valid URL"
+      return
+    }
+    _optimisticBannerUrl.value = cleanBanner
     viewModelScope.launch {
       _isActionBusy.value = true
       repository
-        .updateBannerUrl(currentUserId, bannerUrl)
-        .onSuccess { _feedbackMessage.value = "Banner updated" }
+        .updateBannerUrl(currentUserId, cleanBanner)
+        .onSuccess { _feedbackMessage.value = "Banner saved & synced to cloud" }
         .onFailure { err ->
+          _optimisticBannerUrl.value = null
           _feedbackMessage.value = err.localizedMessage ?: "Could not update banner"
         }
       _isActionBusy.value = false
@@ -684,15 +773,45 @@ class ChatFeedViewModel(
 
   fun sendStoryReply(recipientUserId: String, text: String) {
     val peer = (publicProfiles.value as? UiState.Success)?.data?.firstOrNull { it.userId == recipientUserId }
-    if (peer != null) {
-      startDirectChat(peer)
-      viewModelScope.launch {
-        delay(350L)
-        sendMessage(text, ChatMessage.TYPE_TEXT)
-        _feedbackMessage.value = "Reply sent successfully!"
-      }
-    } else {
+    if (peer == null) {
       _feedbackMessage.value = "Could not send reply: user not found"
+      return
+    }
+    val myProfile = currentMyProfile()
+    val senderName =
+      myProfile?.displayName?.takeIf { it.isNotBlank() }
+        ?: Firebase.auth.currentUser?.displayName
+        ?: "Chat User"
+    val senderAvatar = myProfile?.avatarUrl ?: Firebase.auth.currentUser?.photoUrl?.toString()
+    viewModelScope.launch {
+      _isActionBusy.value = true
+      repository
+        .createOrOpenDirectRoom(
+          userId = currentUserId,
+          peer = peer,
+          myProfile = myProfile,
+          enforceDuplicateHandleCheck = false,
+        )
+        .onSuccess { room ->
+          _isAdminAlertsChatOpen.value = false
+          _activeRoom.value = room
+          messageRepository
+            .createMessage(
+              room = room,
+              senderName = senderName,
+              senderAvatarUrl = senderAvatar,
+              text = text,
+              messageType = ChatMessage.TYPE_TEXT,
+            )
+            .onSuccess { _feedbackMessage.value = "Reply sent successfully!" }
+            .onFailure { err ->
+              _feedbackMessage.value = err.localizedMessage ?: "Reply failed to send"
+            }
+        }
+        .onFailure { err ->
+          _feedbackMessage.value = err.localizedMessage ?: "Could not send reply"
+        }
+      _isActionBusy.value = false
     }
   }
 
@@ -870,7 +989,9 @@ class ChatFeedViewModel(
   }
 
   private fun currentMyProfile(): PublicProfile? =
-    (publicProfiles.value as? UiState.Success)?.data?.firstOrNull { it.userId == currentUserId }
+    effectiveMyProfile.value
+      ?: myProfileDirect.value
+      ?: (publicProfiles.value as? UiState.Success)?.data?.firstOrNull { it.userId == currentUserId }
 
   fun updatePermissionPreferences(
     notificationsEnabled: Boolean,
@@ -977,14 +1098,68 @@ class ChatFeedViewModel(
     }
   }
 
-  fun banUser(targetUserId: String, reportId: String? = null) {
+  fun banUser(targetUserId: String, reportId: String? = null, reason: String? = null) {
     viewModelScope.launch {
       _isActionBusy.value = true
+      val profiles = (publicProfiles.value as? UiState.Success)?.data.orEmpty()
+      val targetHandle = profiles.firstOrNull { it.userId == targetUserId }?.username
       repository
-        .setUserBanStatus(targetUserId = targetUserId, banned = true, reportId = reportId)
-        .onSuccess { _feedbackMessage.value = "User account and chat marked as banned" }
+        .setUserBanStatus(
+          targetUserId = targetUserId,
+          banned = true,
+          reportId = reportId,
+          reason = reason,
+        )
+        .onSuccess {
+          localAccountStore?.markUserIdBanned(targetUserId, targetHandle, banned = true)
+          _feedbackMessage.value = "Account ID strictly banned & synced"
+        }
         .onFailure { err ->
           _feedbackMessage.value = err.localizedMessage ?: "Failed to ban user"
+        }
+      _isActionBusy.value = false
+    }
+  }
+
+  fun banUserByIdOrHandle(query: String, reason: String? = null) {
+    val cleanQuery = query.trim()
+    if (cleanQuery.isEmpty()) {
+      _feedbackMessage.value = "Enter a User ID or @username to ban"
+      return
+    }
+    viewModelScope.launch {
+      _isActionBusy.value = true
+      val normalizedHandle = cleanQuery.removePrefix("@").lowercase()
+      val profiles = (publicProfiles.value as? UiState.Success)?.data.orEmpty()
+      val matchedProfile =
+        profiles.firstOrNull {
+          it.userId.equals(cleanQuery, ignoreCase = false) ||
+            it.username.equals(normalizedHandle, ignoreCase = true)
+        } ?: repository.findProfileByUsername(normalizedHandle).getOrNull()
+
+      val targetUserId = matchedProfile?.userId ?: cleanQuery.removePrefix("@")
+      if (targetUserId == currentUserId) {
+        _feedbackMessage.value = "Cannot ban your own currently signed-in account."
+        _isActionBusy.value = false
+        return@launch
+      }
+      repository
+        .setUserBanStatus(
+          targetUserId = targetUserId,
+          banned = true,
+          reportId = null,
+          reason = reason,
+        )
+        .onSuccess {
+          localAccountStore?.markUserIdBanned(
+            userId = targetUserId,
+            username = matchedProfile?.username,
+            banned = true,
+          )
+          _feedbackMessage.value = "Account ID $targetUserId strictly banned"
+        }
+        .onFailure { err ->
+          _feedbackMessage.value = err.localizedMessage ?: "Failed to ban account ID"
         }
       _isActionBusy.value = false
     }
@@ -993,9 +1168,14 @@ class ChatFeedViewModel(
   fun recoverUser(targetUserId: String, reportId: String? = null) {
     viewModelScope.launch {
       _isActionBusy.value = true
+      val profiles = (publicProfiles.value as? UiState.Success)?.data.orEmpty()
+      val targetHandle = profiles.firstOrNull { it.userId == targetUserId }?.username
       repository
         .setUserBanStatus(targetUserId = targetUserId, banned = false, reportId = reportId)
-        .onSuccess { _feedbackMessage.value = "User account recovered to active" }
+        .onSuccess {
+          localAccountStore?.markUserIdBanned(targetUserId, targetHandle, banned = false)
+          _feedbackMessage.value = "Account ID recovered to active"
+        }
         .onFailure { err ->
           _feedbackMessage.value = err.localizedMessage ?: "Failed to recover user"
         }

@@ -220,3 +220,15 @@ data class VoiceCallSession(
   }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class BannedUserRecord(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val displayName: String = "",
+  val username: String? = null,
+  val reason: String? = null,
+  val bannedBy: String? = null,
+  @ServerTimestamp val bannedAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+)
