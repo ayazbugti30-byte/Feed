@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -26,18 +27,29 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.Settings
@@ -45,14 +57,22 @@ import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +95,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.model.StatusUpdate
 import com.example.ui.theme.DeepPlum
@@ -519,6 +542,24 @@ fun ActiveStatusChip(modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun BlockedStatusChip(modifier: Modifier = Modifier) {
+  Surface(
+    shape = RoundedCornerShape(8.dp),
+    color = Color(0xFFFEF3C7),
+    border = BorderStroke(1.dp, Color(0xFFFCD34D)),
+    modifier = modifier,
+  ) {
+    Text(
+      text = "BLOCKED",
+      style = MaterialTheme.typography.labelSmall,
+      fontWeight = FontWeight.Bold,
+      color = Color(0xFF92400E),
+      modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+  }
+}
+
+@Composable
 fun ChatRoomCard(
   title: String,
   lastMessage: String,
@@ -528,20 +569,29 @@ fun ChatRoomCard(
   isGroup: Boolean,
   isVerified: Boolean = false,
   isBanned: Boolean = false,
+  isBlocked: Boolean = false,
   hasActiveStory: Boolean = false,
   badgeText: String? = null,
+  onAvatarClick: (() -> Unit)? = null,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   Surface(
     shape = RoundedCornerShape(20.dp),
     color =
-      if (isBanned) MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
-      else MaterialTheme.colorScheme.surface,
+      when {
+        isBanned -> MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
+        isBlocked -> Color(0xFFFFFBEB)
+        else -> MaterialTheme.colorScheme.surface
+      },
     border =
       BorderStroke(
         1.dp,
-        if (isBanned) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+        when {
+          isBanned -> Color(0xFFFCA5A5)
+          isBlocked -> Color(0xFFFDE68A)
+          else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+        },
       ),
     shadowElevation = 1.dp,
     modifier =
@@ -558,9 +608,17 @@ fun ChatRoomCard(
         name = title,
         avatarUrl = avatarUrl,
         size = 54.dp,
-        showOnlineDot = isOnline && !isBanned,
+        showOnlineDot = isOnline && !isBanned && !isBlocked,
         isGroup = isGroup,
         hasActiveStory = hasActiveStory,
+        modifier =
+          if (onAvatarClick != null) {
+            Modifier.clip(CircleShape)
+              .clickable(onClick = onAvatarClick)
+              .testTag("room_avatar_button")
+          } else {
+            Modifier
+          },
       )
       Spacer(modifier = Modifier.width(14.dp))
       Column(modifier = Modifier.weight(1f)) {
@@ -581,13 +639,25 @@ fun ChatRoomCard(
           }
           if (isBanned) {
             BannedStatusChip()
+          } else if (isBlocked) {
+            BlockedStatusChip()
           }
         }
         Spacer(modifier = Modifier.height(3.dp))
         Text(
-          text = if (isBanned) "Account / chat is banned" else lastMessage,
+          text =
+            when {
+              isBanned -> "Account / chat is banned"
+              isBlocked -> "Blocked — tap to unblock"
+              else -> lastMessage
+            },
           style = MaterialTheme.typography.bodyLarge,
-          color = if (isBanned) Color(0xFFB91C1C) else MutedSlate,
+          color =
+            when {
+              isBanned -> Color(0xFFB91C1C)
+              isBlocked -> Color(0xFF92400E)
+              else -> MutedSlate
+            },
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -606,7 +676,13 @@ fun ChatRoomCard(
           Box(
             modifier =
               Modifier.clip(CircleShape)
-                .background(if (isBanned) Color(0xFFDC2626) else PrimaryBlue)
+                .background(
+                  when {
+                    isBanned -> Color(0xFFDC2626)
+                    isBlocked -> Color(0xFFD97706)
+                    else -> PrimaryBlue
+                  }
+                )
                 .padding(horizontal = 8.dp, vertical = 3.dp),
             contentAlignment = Alignment.Center,
           ) {
@@ -616,6 +692,623 @@ fun ChatRoomCard(
               color = Color.White,
               fontWeight = FontWeight.SemiBold,
             )
+          }
+        }
+      }
+    }
+  }
+}
+
+data class ProfilePreviewTarget(
+  val userId: String,
+  val displayName: String,
+  val username: String? = null,
+  val bio: String? = null,
+  val photoUrl: String? = null,
+  val bannerUrl: String? = null,
+  val isVerified: Boolean = false,
+  val isBanned: Boolean = false,
+  val isBlocked: Boolean = false,
+  val isGroup: Boolean = false,
+)
+
+@Composable
+fun ProfilePreviewPopup(
+  target: ProfilePreviewTarget,
+  onDismiss: () -> Unit,
+  onExpandFullScreen: () -> Unit,
+  onOpenChat: (() -> Unit)? = null,
+) {
+  val cleanPhoto = target.photoUrl?.takeIf { it.isNotBlank() && !it.startsWith("preset:") }
+    ?: target.bannerUrl?.takeIf { it.isNotBlank() && !it.startsWith("preset:") }
+  val initials =
+    target.displayName
+      .trim()
+      .split(" ")
+      .filter { it.isNotBlank() }
+      .take(2)
+      .joinToString("") { it.first().uppercaseChar().toString() }
+      .ifEmpty { "CF" }
+
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      shape = RoundedCornerShape(24.dp),
+      color = Color.White,
+      shadowElevation = 12.dp,
+      modifier =
+        Modifier.fillMaxWidth()
+          .padding(horizontal = 24.dp)
+          .widthIn(max = 340.dp)
+          .testTag("profile_preview_popup"),
+    ) {
+      Column(modifier = Modifier.fillMaxWidth()) {
+        // Pure clean main background/profile photo — NO center circular overlay photo on top
+        Box(
+          modifier =
+            Modifier.fillMaxWidth()
+              .height(250.dp)
+              .background(Brush.linearGradient(listOf(RoyalBlue, PrimaryBlue, SkyBlue)))
+              .clickable(onClick = onExpandFullScreen)
+              .testTag("profile_preview_photo"),
+          contentAlignment = Alignment.Center,
+        ) {
+          if (cleanPhoto != null) {
+            CloudSafeImage(
+              model = cleanPhoto,
+              contentDescription = "${target.displayName} profile photo",
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize(),
+            )
+          } else {
+            Text(
+              text = initials,
+              fontSize = 54.sp,
+              fontWeight = FontWeight.Bold,
+              color = Color.White.copy(alpha = 0.92f),
+            )
+          }
+
+          // Top bar buttons (Close & Expand Full Screen)
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Surface(
+              shape = CircleShape,
+              color = Color.Black.copy(alpha = 0.42f),
+              modifier = Modifier.size(36.dp),
+            ) {
+              IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxSize().testTag("profile_preview_close"),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.Close,
+                  contentDescription = "Close preview",
+                  tint = Color.White,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+            Surface(
+              shape = CircleShape,
+              color = Color.Black.copy(alpha = 0.42f),
+              modifier = Modifier.size(36.dp),
+            ) {
+              IconButton(
+                onClick = onExpandFullScreen,
+                modifier = Modifier.fillMaxSize().testTag("profile_preview_expand_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.OpenInFull,
+                  contentDescription = "Expand photo full screen",
+                  tint = Color.White,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+          }
+
+          // Subtle bottom gradient caption strip over the main photo
+          Box(
+            modifier =
+              Modifier.fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .background(
+                  Brush.verticalGradient(
+                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                  )
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+          ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(
+                  text = target.displayName,
+                  style = MaterialTheme.typography.titleLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = Color.White,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false),
+                )
+                if (target.isVerified) {
+                  VerifiedBlueTickBadge(size = 18.dp)
+                }
+                if (target.isBanned) {
+                  BannedStatusChip()
+                } else if (target.isBlocked) {
+                  BlockedStatusChip()
+                }
+              }
+              if (!target.username.isNullOrBlank()) {
+                Text(
+                  text = "@${target.username}",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = Color.White.copy(alpha = 0.88f),
+                )
+              }
+            }
+          }
+        }
+
+        // Bottom info & restricted/active action area
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (!target.bio.isNullOrBlank()) {
+            Text(
+              text = target.bio,
+              style = MaterialTheme.typography.bodyMedium,
+              color = Color(0xFF475569),
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Text(
+            text = "Tap photo to expand full screen",
+            style = MaterialTheme.typography.labelSmall,
+            color = MutedSlate,
+          )
+          when {
+            target.isBanned -> {
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFFEF2F2),
+                border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                modifier = Modifier.fillMaxWidth().testTag("profile_preview_banned_notice"),
+              ) {
+                Text(
+                  text = "Banned account — active chat and calls are disabled.",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = Color(0xFFB91C1C),
+                  fontWeight = FontWeight.SemiBold,
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+              }
+            }
+            target.isBlocked -> {
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFFFFBEB),
+                border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text(
+                  text = "Blocked contact — unblock from chat options to resume chatting.",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = Color(0xFF92400E),
+                  fontWeight = FontWeight.SemiBold,
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+              }
+            }
+            onOpenChat != null -> {
+              Button(
+                onClick = {
+                  onDismiss()
+                  onOpenChat()
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
+                modifier = Modifier.fillMaxWidth().testTag("profile_preview_open_chat"),
+              ) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.Chat,
+                  contentDescription = null,
+                  tint = Color.White,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Open Chat", color = Color.White, fontWeight = FontWeight.SemiBold)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun FullScreenPhotoViewerDialog(
+  title: String,
+  username: String? = null,
+  photoUrl: String?,
+  isBanned: Boolean = false,
+  onDismiss: () -> Unit,
+) {
+  val cleanPhoto = photoUrl?.takeIf { it.isNotBlank() && !it.startsWith("preset:") }
+  val initials =
+    title
+      .trim()
+      .split(" ")
+      .filter { it.isNotBlank() }
+      .take(2)
+      .joinToString("") { it.first().uppercaseChar().toString() }
+      .ifEmpty { "CF" }
+
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties =
+      DialogProperties(
+        usePlatformDefaultWidth = false,
+        decorFitsSystemWindows = false,
+      ),
+  ) {
+    BackHandler(onBack = onDismiss)
+    Box(
+      modifier =
+        Modifier.fillMaxSize()
+          .background(Color(0xFF0A0A0E))
+          .clickable(onClick = onDismiss)
+          .testTag("fullscreen_photo_viewer"),
+      contentAlignment = Alignment.Center,
+    ) {
+      if (cleanPhoto != null) {
+        CloudSafeImage(
+          model = cleanPhoto,
+          contentDescription = "$title full screen photo",
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.fillMaxSize(),
+        )
+      } else {
+        Box(
+          modifier =
+            Modifier.size(220.dp)
+              .clip(RoundedCornerShape(32.dp))
+              .background(Brush.linearGradient(listOf(RoyalBlue, PrimaryBlue, SkyBlue))),
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text = initials,
+            fontSize = 72.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+          )
+        }
+      }
+
+      Row(
+        modifier =
+          Modifier.fillMaxWidth()
+            .align(Alignment.TopCenter)
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Surface(
+          shape = CircleShape,
+          color = Color.Black.copy(alpha = 0.55f),
+          modifier = Modifier.size(48.dp),
+        ) {
+          IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxSize().testTag("fullscreen_photo_back"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+              contentDescription = "Back",
+              tint = Color.White,
+            )
+          }
+        }
+        if (isBanned) {
+          BannedStatusChip()
+        }
+      }
+
+      Column(
+        modifier =
+          Modifier.fillMaxWidth()
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .background(
+              Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)))
+            )
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+      ) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.titleLarge,
+          fontWeight = FontWeight.Bold,
+          color = Color.White,
+        )
+        if (!username.isNullOrBlank()) {
+          Text(
+            text = "@$username",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White.copy(alpha = 0.85f),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun ChatItemCompactMenuDialog(
+  title: String,
+  avatarUrl: String?,
+  isGroup: Boolean,
+  isBanned: Boolean,
+  isBlocked: Boolean,
+  onDismiss: () -> Unit,
+  onOpenChat: () -> Unit,
+  onViewContact: () -> Unit,
+  onRename: () -> Unit,
+  onToggleBlock: () -> Unit,
+  onDelete: () -> Unit,
+  onReport: () -> Unit = {},
+  onPermanentlyDelete: () -> Unit = {},
+) {
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      shape = RoundedCornerShape(22.dp),
+      color = Color.White,
+      shadowElevation = 10.dp,
+      border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+      modifier =
+        Modifier.fillMaxWidth()
+          .padding(horizontal = 32.dp)
+          .widthIn(max = 310.dp)
+          .testTag("chat_item_compact_menu"),
+    ) {
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+      ) {
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .padding(horizontal = 16.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          UserAvatar(
+            name = title,
+            avatarUrl = avatarUrl,
+            size = 44.dp,
+            isGroup = isGroup,
+            modifier = Modifier.clip(CircleShape).clickable {
+              onDismiss()
+              onViewContact()
+            },
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = title,
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = Color(0xFF0F172A),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text =
+                when {
+                  isBanned -> "Banned account"
+                  isBlocked -> "Blocked"
+                  isGroup -> "Group conversation"
+                  else -> "Chat options"
+                },
+              style = MaterialTheme.typography.labelSmall,
+              color =
+                when {
+                  isBanned -> Color(0xFFB91C1C)
+                  isBlocked -> Color(0xFFD97706)
+                  else -> MutedSlate
+                },
+            )
+          }
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (isBanned) Color(0xFFE2E8F0) else PrimaryBlue,
+            modifier =
+              Modifier.clip(RoundedCornerShape(12.dp))
+                .clickable {
+                  onDismiss()
+                  onOpenChat()
+                }
+                .testTag("chat_menu_open_chat"),
+          ) {
+            Text(
+              text = if (isBanned) "Banned" else "Open",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = if (isBanned) Color(0xFF64748B) else Color.White,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            )
+          }
+        }
+
+        HorizontalDivider(color = Color(0xFFF1F5F9), modifier = Modifier.padding(vertical = 4.dp))
+
+        CompactWhiteMenuRow(
+          icon = Icons.Filled.Person,
+          label = "View Contact",
+          tint = Color(0xFF0F172A),
+          testTag = "chat_menu_view_contact",
+          onClick = {
+            onDismiss()
+            onViewContact()
+          },
+        )
+        CompactWhiteMenuRow(
+          icon = Icons.Filled.Flag,
+          label = "Report",
+          tint = Color(0xFFEF4444),
+          testTag = "chat_menu_report",
+          onClick = {
+            onDismiss()
+            onReport()
+          },
+        )
+        CompactWhiteMenuRow(
+          icon = Icons.Filled.Edit,
+          label = "Rename",
+          tint = PrimaryBlue,
+          testTag = "chat_menu_rename",
+          onClick = {
+            onDismiss()
+            onRename()
+          },
+        )
+        CompactWhiteMenuRow(
+          icon = Icons.Filled.Block,
+          label = if (isBlocked) "Unblock" else "Block",
+          tint = Color(0xFFD97706),
+          testTag = "chat_menu_block",
+          onClick = {
+            onDismiss()
+            onToggleBlock()
+          },
+        )
+        CompactWhiteMenuRow(
+          icon = Icons.Filled.DeleteOutline,
+          label = "Delete",
+          tint = Color(0xFFDC2626),
+          testTag = "chat_menu_delete",
+          onClick = {
+            onDismiss()
+            onDelete()
+          },
+        )
+        CompactWhiteMenuRow(
+          icon = Icons.Filled.DeleteForever,
+          label = "Permanently Delete",
+          tint = Color(0xFF991B1B),
+          testTag = "chat_menu_permanently_delete",
+          onClick = {
+            onDismiss()
+            onPermanentlyDelete()
+          },
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun CompactWhiteMenuRow(
+  icon: ImageVector,
+  label: String,
+  tint: Color,
+  testTag: String,
+  onClick: () -> Unit,
+) {
+  Row(
+    modifier =
+      Modifier.fillMaxWidth()
+        .minimumInteractiveComponentSize()
+        .clickable(onClick = onClick)
+        .testTag(testTag)
+        .padding(horizontal = 18.dp, vertical = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(14.dp),
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = label,
+      tint = tint,
+      modifier = Modifier.size(20.dp),
+    )
+    Text(
+      text = label,
+      style = MaterialTheme.typography.bodyLarge,
+      fontWeight = FontWeight.Medium,
+      color = tint,
+    )
+  }
+}
+
+@Composable
+fun RenameChatDialog(
+  initialTitle: String,
+  onDismiss: () -> Unit,
+  onConfirm: (String) -> Unit,
+) {
+  var titleInput by remember(initialTitle) { mutableStateOf(initialTitle) }
+  Dialog(onDismissRequest = onDismiss) {
+    Surface(
+      shape = RoundedCornerShape(22.dp),
+      color = Color.White,
+      shadowElevation = 10.dp,
+      modifier = Modifier.fillMaxWidth().widthIn(max = 320.dp).testTag("rename_chat_dialog"),
+    ) {
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Text(
+          text = "Rename Chat",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.Bold,
+          color = Color(0xFF0F172A),
+        )
+        OutlinedTextField(
+          value = titleInput,
+          onValueChange = { titleInput = it.take(60) },
+          label = { Text("Chat name") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("rename_chat_input"),
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.End,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          TextButton(onClick = onDismiss) {
+            Text(stringResource(R.string.action_cancel))
+          }
+          Spacer(modifier = Modifier.width(8.dp))
+          Button(
+            onClick = {
+              val clean = titleInput.trim()
+              if (clean.isNotEmpty()) {
+                onConfirm(clean)
+                onDismiss()
+              }
+            },
+            enabled = titleInput.trim().isNotEmpty(),
+            colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
+            modifier = Modifier.testTag("rename_chat_save"),
+          ) {
+            Text("Save", color = Color.White)
           }
         }
       }

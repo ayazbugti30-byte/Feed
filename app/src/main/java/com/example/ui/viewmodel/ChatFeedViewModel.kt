@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.ChatRepository
 import com.example.data.firebase.UserMessageRepository
 import com.example.data.local.LocalAccountStore
+import com.example.data.local.LocalUsernameAccount
 import com.example.data.model.AdminConfig
 import com.example.data.model.BannedUserRecord
 import com.example.data.model.CallLog
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -104,6 +106,10 @@ class ChatFeedViewModel(
   private var typingClearJob: Job? = null
   private var activeTypingRoomId: String? = null
   private var lastTypingHeartbeatMs: Long = 0L
+  private val recordedStoryViewKeys = mutableSetOf<String>()
+
+  private val loggedIncomingCallIds = mutableSetOf<String>()
+  private val markedSeenCallLogIds = mutableSetOf<String>()
 
   fun clearUsernamePopupError() {
     _usernamePopupError.value = null
@@ -117,6 +123,46 @@ class ChatFeedViewModel(
         }
       }
     }
+    viewModelScope.launch {
+      voiceCalls.collect { state ->
+        val list = (state as? UiState.Success)?.data ?: return@collect
+        val pending = _pendingOutgoingCall.value
+        if (pending != null && list.any { it.id == pending.id }) {
+          _pendingOutgoingCall.value = null
+        }
+        list.forEach { call ->
+          if (call.calleeUid == currentUserId && call.status == VoiceCallSession.STATUS_RINGING) {
+            if (!call.seenByCallee) {
+              launch { repository.updateVoiceCall(call.id, seenByCallee = true) }
+            }
+            if (call.id !in loggedIncomingCallIds) {
+              loggedIncomingCallIds.add(call.id)
+              launch {
+                repository.logCall(
+                  userId = currentUserId,
+                  peerId = call.callerUid,
+                  peerName = call.callerName,
+                  peerAvatarUrl = call.callerAvatarUrl,
+                  callType = CallLog.CALL_VOICE,
+                  direction = CallLog.DIRECTION_INCOMING,
+                  seen = true,
+                  voiceCallId = call.id,
+                  customDocId = "in_${call.id}",
+                )
+              }
+            }
+          }
+          if (call.callerUid == currentUserId && call.seenByCallee) {
+            val logs = (callLogs.value as? UiState.Success)?.data.orEmpty()
+            val match = logs.firstOrNull { it.voiceCallId == call.id && !it.seen }
+            if (match != null && match.id !in markedSeenCallLogIds) {
+              markedSeenCallLogIds.add(match.id)
+              launch { repository.markCallLogSeen(currentUserId, match.id) }
+            }
+          }
+        }
+      }
+    }
   }
 
   fun applyOnboarding(profile: PendingOnboardingProfile) {
@@ -125,29 +171,44 @@ class ChatFeedViewModel(
       _isActionBusy.value = true
       val bootstrapResult = repository.ensureUserBootstrap(user)
       if (bootstrapResult.isSuccess) {
-        repository
-          .applyOnboardingProfile(
-            userId = currentUserId,
-            fullName = profile.fullName,
-            username = profile.username,
-            dateOfBirth = profile.dateOfBirth,
-            appLockPin = profile.appLockPin,
-          )
-          .onSuccess { notice ->
-            if (!notice.isNullOrBlank()) {
-              _feedbackMessage.value = notice
-            } else if (
-              !profile.fullName.isNullOrBlank() ||
-                !profile.username.isNullOrBlank() ||
-                !profile.dateOfBirth.isNullOrBlank() ||
-                !profile.appLockPin.isNullOrBlank()
-            ) {
-              _feedbackMessage.value = "Profile & security settings synced"
+        if (profile.isReturningLogin && !profile.username.isNullOrBlank() && !profile.appLockPin.isNullOrBlank()) {
+          repository
+            .recoverAccountByCredentials(
+              userId = currentUserId,
+              rawUsername = profile.username,
+              password = profile.appLockPin,
+            )
+            .onSuccess { restored ->
+              _feedbackMessage.value = "Account @${restored.username} recovered successfully!"
             }
-          }
-          .onFailure { err ->
-            _feedbackMessage.value = err.localizedMessage ?: "Failed to save onboarding details"
-          }
+            .onFailure { err ->
+              _feedbackMessage.value = err.localizedMessage ?: "Could not recover account with credentials"
+            }
+        } else {
+          repository
+            .applyOnboardingProfile(
+              userId = currentUserId,
+              fullName = profile.fullName,
+              username = profile.username,
+              dateOfBirth = profile.dateOfBirth,
+              appLockPin = profile.appLockPin,
+            )
+            .onSuccess { notice ->
+              if (!notice.isNullOrBlank()) {
+                _feedbackMessage.value = notice
+              } else if (
+                !profile.fullName.isNullOrBlank() ||
+                  !profile.username.isNullOrBlank() ||
+                  !profile.dateOfBirth.isNullOrBlank() ||
+                  !profile.appLockPin.isNullOrBlank()
+              ) {
+                _feedbackMessage.value = "Profile & security settings synced"
+              }
+            }
+            .onFailure { err ->
+              _feedbackMessage.value = err.localizedMessage ?: "Failed to save onboarding details"
+            }
+        }
       } else {
         _feedbackMessage.value =
           bootstrapResult.exceptionOrNull()?.localizedMessage ?: "Failed to sync account"
@@ -290,9 +351,46 @@ class ChatFeedViewModel(
         initialValue = UiState.Success(emptyList()),
       )
 
+  val deletedRoomIds: StateFlow<Set<String>> =
+    privateSettings
+      .map { state ->
+        (state as? UiState.Success)?.data?.deletedRoomIds?.toSet().orEmpty()
+      }
+      .distinctUntilChanged()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptySet(),
+      )
+
+  val blockedUserIds: StateFlow<Set<String>> =
+    privateSettings
+      .map { state ->
+        (state as? UiState.Success)?.data?.blockedUserIds?.toSet().orEmpty()
+      }
+      .distinctUntilChanged()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptySet(),
+      )
+
+  val renamedRooms: StateFlow<Map<String, String>> =
+    privateSettings
+      .map { state ->
+        (state as? UiState.Success)?.data?.renamedRooms.orEmpty()
+      }
+      .distinctUntilChanged()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyMap(),
+      )
+
   val chatRooms: StateFlow<UiState<List<ChatRoom>>> =
-    repository
-      .observeChatRooms(currentUserId)
+    combine(repository.observeChatRooms(currentUserId), deletedRoomIds) { rooms, deleted ->
+        rooms.filter { it.id !in deleted }
+      }
       .toUiState("Failed to load chat rooms")
 
   val statuses: StateFlow<UiState<List<StatusUpdate>>> =
@@ -312,12 +410,23 @@ class ChatFeedViewModel(
 
   val activeVoiceCall: StateFlow<VoiceCallSession?> =
     combine(voiceCalls, _pendingOutgoingCall) { state, pending ->
-        val live =
-          (state as? UiState.Success)?.data?.firstOrNull {
-            it.status == VoiceCallSession.STATUS_RINGING ||
-              it.status == VoiceCallSession.STATUS_CONNECTED
+        val nowMs = System.currentTimeMillis()
+        val list = (state as? UiState.Success)?.data.orEmpty()
+        val liveConnected =
+          list.firstOrNull { it.status == VoiceCallSession.STATUS_CONNECTED }
+        val liveRinging =
+          list.firstOrNull { session ->
+            session.status == VoiceCallSession.STATUS_RINGING &&
+              ((session.updatedAt ?: session.createdAt)?.toDate()?.time?.let { ts ->
+                nowMs - ts <= 5 * 60_000L
+              } ?: true)
           }
-        live ?: pending
+        val live = liveConnected ?: liveRinging
+        when {
+          live != null -> live
+          pending != null && list.any { it.id == pending.id } -> null
+          else -> pending
+        }
       }
       .stateIn(
         scope = viewModelScope,
@@ -389,6 +498,19 @@ class ChatFeedViewModel(
     }
   }
 
+  fun blockTargetIdForRoom(room: ChatRoom): String {
+    return if (room.type == ChatRoom.TYPE_DIRECT) {
+      room.memberUids.firstOrNull { it != currentUserId } ?: room.id
+    } else {
+      room.id
+    }
+  }
+
+  fun isRoomOrPeerBlocked(room: ChatRoom): Boolean {
+    val targetId = blockTargetIdForRoom(room)
+    return targetId in blockedUserIds.value || room.id in blockedUserIds.value
+  }
+
   fun openRoom(room: ChatRoom) {
     if (isRoomOrPeerBanned(room)) {
       _feedbackMessage.value = BANNED_CHAT_MESSAGE
@@ -401,6 +523,162 @@ class ChatFeedViewModel(
   fun closeRoom() {
     clearTypingStatus(_activeRoom.value?.id)
     _activeRoom.value = null
+  }
+
+  fun deleteChat(room: ChatRoom) {
+    viewModelScope.launch {
+      _isActionBusy.value = true
+      repository
+        .setRoomDeletedForUser(currentUserId, room.id, deleted = true)
+        .onSuccess {
+          if (_activeRoom.value?.id == room.id) {
+            closeRoom()
+          }
+          _feedbackMessage.value = "Chat deleted"
+        }
+        .onFailure { err ->
+          _feedbackMessage.value = err.localizedMessage ?: "Could not delete chat"
+        }
+      _isActionBusy.value = false
+    }
+  }
+
+  fun permanentlyDeleteChat(room: ChatRoom) {
+    viewModelScope.launch {
+      _isActionBusy.value = true
+      repository
+        .permanentlyDeleteChat(currentUserId, room)
+        .onSuccess {
+          if (_activeRoom.value?.id == room.id) {
+            closeRoom()
+          }
+          _feedbackMessage.value = "Chat permanently deleted"
+        }
+        .onFailure { err ->
+          _feedbackMessage.value = err.localizedMessage ?: "Could not permanently delete chat"
+        }
+      _isActionBusy.value = false
+    }
+  }
+
+  fun loginWithAccountCredentials(
+    rawUsername: String,
+    password: String,
+    onSuccess: () -> Unit = {},
+  ) {
+    val cleanUsername = rawUsername.trim().removePrefix("@").lowercase()
+    if (cleanUsername.isBlank() || password.isBlank()) {
+      _feedbackMessage.value = "Please enter your username and password"
+      return
+    }
+    viewModelScope.launch {
+      _isActionBusy.value = true
+      repository
+        .recoverAccountByCredentials(
+          userId = currentUserId,
+          rawUsername = cleanUsername,
+          password = password,
+        )
+        .onSuccess { restoredProfile ->
+          localAccountStore?.saveAccount(
+            LocalUsernameAccount(
+              userId = currentUserId,
+              fullName = restoredProfile.displayName,
+              username = restoredProfile.username,
+              dateOfBirth = restoredProfile.dateOfBirth,
+              password = password,
+              bio = restoredProfile.bio ?: "Hey there! Using Chat Feed.",
+              avatarUrl = restoredProfile.avatarUrl,
+              bannerUrl = restoredProfile.bannerUrl,
+              appLockPin = null,
+              appLockEnabled = false,
+            ),
+            makeActive = true,
+          )
+          _feedbackMessage.value = "Logged in as @${restoredProfile.username} successfully!"
+          onSuccess()
+        }
+        .onFailure { err ->
+          _feedbackMessage.value = err.localizedMessage ?: "Invalid username or password"
+        }
+      _isActionBusy.value = false
+    }
+  }
+
+  fun changeAccountPassword(
+    currentPassword: String?,
+    newPassword: String,
+    onSuccess: () -> Unit = {},
+  ) {
+    val myProfile = currentMyProfile()
+    val username = myProfile?.username.orEmpty()
+    if (username.isBlank()) {
+      _feedbackMessage.value = "Create a username before setting a password"
+      return
+    }
+    if (newPassword.trim().length < 4) {
+      _feedbackMessage.value = "New password must be at least 4 characters"
+      return
+    }
+    viewModelScope.launch {
+      _isActionBusy.value = true
+      repository
+        .changeAccountPassword(
+          userId = currentUserId,
+          username = username,
+          currentPassword = currentPassword,
+          newPassword = newPassword,
+          profile = myProfile,
+        )
+        .onSuccess {
+          localAccountStore?.activeAccount?.value?.let { localAcct ->
+            localAccountStore.saveAccount(
+              localAcct.copy(password = newPassword.trim()),
+              makeActive = true,
+            )
+          }
+          _feedbackMessage.value = "Account password changed successfully"
+          onSuccess()
+        }
+        .onFailure { err ->
+          _feedbackMessage.value = err.localizedMessage ?: "Failed to change password"
+        }
+      _isActionBusy.value = false
+    }
+  }
+
+  fun renameChat(room: ChatRoom, newTitle: String) {
+    val cleanTitle = newTitle.trim().take(60)
+    if (cleanTitle.isEmpty()) {
+      _feedbackMessage.value = "Enter a valid chat name"
+      return
+    }
+    viewModelScope.launch {
+      _isActionBusy.value = true
+      repository
+        .renameChatForUser(currentUserId, room, cleanTitle)
+        .onSuccess { _feedbackMessage.value = "Chat renamed to $cleanTitle" }
+        .onFailure { err ->
+          _feedbackMessage.value = err.localizedMessage ?: "Could not rename chat"
+        }
+      _isActionBusy.value = false
+    }
+  }
+
+  fun toggleBlockUser(targetId: String, block: Boolean) {
+    if (targetId.isBlank() || targetId == currentUserId) return
+    viewModelScope.launch {
+      _isActionBusy.value = true
+      repository
+        .setUserBlocked(currentUserId, targetId, block)
+        .onSuccess {
+          _feedbackMessage.value = if (block) "User blocked" else "User unblocked"
+        }
+        .onFailure { err ->
+          _feedbackMessage.value = err.localizedMessage ?: "Could not update block status"
+        }
+      _isActionBusy.value = false
+    }
   }
 
   fun onMessageInputChanged(roomId: String, input: String) {
@@ -435,6 +713,10 @@ class ChatFeedViewModel(
   }
 
   fun openAdminAlertsChat() {
+    if (!isAdmin.value) {
+      _feedbackMessage.value = "Admin moderation is restricted to ${AdminConfig.ADMIN_EMAIL}"
+      return
+    }
     _activeRoom.value = null
     _isAdminAlertsChatOpen.value = true
   }
@@ -584,10 +866,12 @@ class ChatFeedViewModel(
             myProfile = myProfile,
             enforceDuplicateHandleCheck = true,
           )
-          .onSuccess { confirmedRoom ->
+          .onSuccess { _ ->
             _usernamePopupError.value = null
             _isAdminAlertsChatOpen.value = false
-            _activeRoom.value = confirmedRoom
+            _selectedTab.value = FeedFilterTab.CHATS
+            _bottomNav.value = BottomNavDestination.HOME
+            _feedbackMessage.value = "Added @${matchedProfile.username} to chats"
             onSuccessClose()
           }
           .onFailure { err ->
@@ -766,8 +1050,17 @@ class ChatFeedViewModel(
   }
 
   fun incrementStoryView(statusId: String) {
+    if (statusId.isBlank()) return
+    val story = (statuses.value as? UiState.Success)?.data?.firstOrNull { it.id == statusId }
+    if (story != null && (story.userId == currentUserId || currentUserId in story.viewedBy)) {
+      return
+    }
+    val viewKey = "$currentUserId:$statusId"
+    if (!recordedStoryViewKeys.add(viewKey)) return
     viewModelScope.launch {
-      repository.incrementStatusViewCount(statusId)
+      repository.incrementStatusViewCount(statusId).onFailure {
+        recordedStoryViewKeys.remove(viewKey)
+      }
     }
   }
 
@@ -793,8 +1086,6 @@ class ChatFeedViewModel(
           enforceDuplicateHandleCheck = false,
         )
         .onSuccess { room ->
-          _isAdminAlertsChatOpen.value = false
-          _activeRoom.value = room
           messageRepository
             .createMessage(
               room = room,
@@ -861,8 +1152,13 @@ class ChatFeedViewModel(
   ) {
     val profiles = (publicProfiles.value as? UiState.Success)?.data.orEmpty()
     val peerProfile = profiles.firstOrNull { it.userId == peerId }
-    if (isMyAccountBanned() || peerProfile?.banned == true) {
+    val bannedIds = (bannedUsers.value as? UiState.Success)?.data.orEmpty().map { it.userId }.toSet()
+    if (isMyAccountBanned() || peerProfile?.banned == true || peerId in bannedIds) {
       _feedbackMessage.value = BANNED_CHAT_MESSAGE
+      return
+    }
+    if (peerId in blockedUserIds.value || roomId in blockedUserIds.value) {
+      _feedbackMessage.value = "User is blocked. Unblock from chat options first."
       return
     }
     if (peerId.isBlank() || peerId == currentUserId) {
@@ -912,6 +1208,9 @@ class ChatFeedViewModel(
             peerName = peerName,
             peerAvatarUrl = peerAvatarUrl,
             callType = if (startWithVideo) CallLog.CALL_VIDEO else CallLog.CALL_VOICE,
+            direction = CallLog.DIRECTION_OUTGOING,
+            seen = false,
+            voiceCallId = created.id,
           )
         }
         .onFailure { err ->
@@ -923,9 +1222,18 @@ class ChatFeedViewModel(
 
   fun acceptVoiceCall(callId: String) {
     if (callId.startsWith("pending_")) return
+    if (isMyAccountBanned()) {
+      _feedbackMessage.value = BANNED_CHAT_MESSAGE
+      return
+    }
+    _pendingOutgoingCall.value = null
     viewModelScope.launch {
       repository
-        .updateVoiceCall(callId = callId, status = VoiceCallSession.STATUS_CONNECTED)
+        .updateVoiceCall(
+          callId = callId,
+          status = VoiceCallSession.STATUS_CONNECTED,
+          seenByCallee = true,
+        )
         .onFailure { err ->
           _feedbackMessage.value = err.localizedMessage ?: "Failed to answer call"
         }
@@ -938,7 +1246,11 @@ class ChatFeedViewModel(
     if (callId.startsWith("pending_")) return
     viewModelScope.launch {
       repository
-        .updateVoiceCall(callId = callId, status = VoiceCallSession.STATUS_DECLINED)
+        .updateVoiceCall(
+          callId = callId,
+          status = VoiceCallSession.STATUS_DECLINED,
+          seenByCallee = true,
+        )
         .onFailure { err ->
           _feedbackMessage.value = err.localizedMessage ?: "Failed to decline call"
         }
@@ -1086,6 +1398,10 @@ class ChatFeedViewModel(
   }
 
   fun ignoreReport(reportId: String) {
+    if (!isAdmin.value) {
+      _feedbackMessage.value = "Admin moderation is restricted to ${AdminConfig.ADMIN_EMAIL}"
+      return
+    }
     viewModelScope.launch {
       _isActionBusy.value = true
       repository
@@ -1099,6 +1415,10 @@ class ChatFeedViewModel(
   }
 
   fun banUser(targetUserId: String, reportId: String? = null, reason: String? = null) {
+    if (!isAdmin.value) {
+      _feedbackMessage.value = "Admin moderation is restricted to ${AdminConfig.ADMIN_EMAIL}"
+      return
+    }
     viewModelScope.launch {
       _isActionBusy.value = true
       val profiles = (publicProfiles.value as? UiState.Success)?.data.orEmpty()
@@ -1122,6 +1442,10 @@ class ChatFeedViewModel(
   }
 
   fun banUserByIdOrHandle(query: String, reason: String? = null) {
+    if (!isAdmin.value) {
+      _feedbackMessage.value = "Admin moderation is restricted to ${AdminConfig.ADMIN_EMAIL}"
+      return
+    }
     val cleanQuery = query.trim()
     if (cleanQuery.isEmpty()) {
       _feedbackMessage.value = "Enter a User ID or @username to ban"
@@ -1166,6 +1490,10 @@ class ChatFeedViewModel(
   }
 
   fun recoverUser(targetUserId: String, reportId: String? = null) {
+    if (!isAdmin.value) {
+      _feedbackMessage.value = "Admin moderation is restricted to ${AdminConfig.ADMIN_EMAIL}"
+      return
+    }
     viewModelScope.launch {
       _isActionBusy.value = true
       val profiles = (publicProfiles.value as? UiState.Success)?.data.orEmpty()

@@ -90,6 +90,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.model.AdminConfig
 import com.example.data.model.PublicProfile
 import com.example.data.model.UserPrivate
 import com.example.ui.components.CloudSafeImage
@@ -134,6 +135,8 @@ fun ProfileSettingsScreen(
   onSaveDob: (String) -> Unit,
   onUpdateSecuritySettings: (Boolean, Boolean, Boolean, String?, String?) -> Unit,
   onLockNow: () -> Unit,
+  onAccountLogin: (String, String) -> Unit = { _, _ -> },
+  onChangeAccountPassword: (String?, String) -> Unit = { _, _ -> },
   onSignOut: () -> Unit,
   onShowFeedback: (String) -> Unit = {},
   modifier: Modifier = Modifier,
@@ -149,6 +152,9 @@ fun ProfileSettingsScreen(
   val bannerUrl = myProfile?.bannerUrl
 
   var showFullEditDialog by remember { mutableStateOf(false) }
+  var showAccountLoginDialog by remember { mutableStateOf(false) }
+  var showChangePasswordDialog by remember { mutableStateOf(false) }
+  var showSetupPinDialog by remember { mutableStateOf(false) }
   var quickEditMode by remember { mutableStateOf<QuickEditMode?>(null) }
   var pendingBannerPreview by remember(bannerUrl) { mutableStateOf<String?>(null) }
   val displayedBannerUrl = pendingBannerPreview ?: bannerUrl
@@ -240,13 +246,6 @@ fun ProfileSettingsScreen(
             Icon(
               imageVector = Icons.Filled.Search,
               contentDescription = "Edit profile details",
-              tint = MaterialTheme.colorScheme.onSurface,
-            )
-          }
-          IconButton(onClick = { quickEditMode = QuickEditMode.PIN }) {
-            Icon(
-              imageVector = Icons.Filled.MoreVert,
-              contentDescription = "App Lock Password",
               tint = MaterialTheme.colorScheme.onSurface,
             )
           }
@@ -449,21 +448,23 @@ fun ProfileSettingsScreen(
 
       Spacer(modifier = Modifier.height(18.dp))
 
-      ProfileSectionCard {
-        ProfileActionRow(
-          icon = Icons.Filled.AdminPanelSettings,
-          title = "Admin Moderation Alerts",
-          subtitle =
-            if (pendingModerationCount > 0) {
-              "$pendingModerationCount pending report alert(s) • Tap to manage"
-            } else {
-              "View reports, ignore alerts, ban or recover users"
-            },
-          onClick = onOpenAdminModeration,
-          testTag = "profile_admin_moderation_row",
-        )
+      if (isAdmin) {
+        ProfileSectionCard {
+          ProfileActionRow(
+            icon = Icons.Filled.AdminPanelSettings,
+            title = "Admin Moderation Alerts",
+            subtitle =
+              if (pendingModerationCount > 0) {
+                "$pendingModerationCount pending report alert(s) • Tap to manage"
+              } else {
+                "View reports, ignore alerts, ban or recover users"
+              },
+            onClick = onOpenAdminModeration,
+            testTag = "profile_admin_moderation_row",
+          )
+        }
+        Spacer(modifier = Modifier.height(14.dp))
       }
-      Spacer(modifier = Modifier.height(14.dp))
 
       // Card 1: Edit Profile, Bio, Username, Date of Birth
       ProfileSectionCard {
@@ -514,13 +515,19 @@ fun ProfileSettingsScreen(
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
         ProfileActionRow(
+          icon = Icons.Filled.Person,
+          title = "Account Login",
+          subtitle = "Log into another username account or restore credentials",
+          onClick = { showAccountLoginDialog = true },
+          testTag = "profile_account_login_row",
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        ProfileActionRow(
           icon = Icons.Filled.Key,
-          title = "App Lock Password",
-          subtitle =
-            if (!currentPin.isNullOrBlank()) "Password configured • Tap to update"
-            else "Set an App Lock Password (default: 1234)",
-          onClick = { quickEditMode = QuickEditMode.PIN },
-          testTag = "edit_pin_row",
+          title = "Account Password Change",
+          subtitle = "Change or set your account login password",
+          onClick = { showChangePasswordDialog = true },
+          testTag = "profile_change_password_row",
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
         ProfileToggleRow(
@@ -560,29 +567,23 @@ fun ProfileSettingsScreen(
         ProfileToggleRow(
           icon = Icons.Filled.Lock,
           title = "App Lock",
-          subtitle = "Lock app on open with password",
+          subtitle = if (appLockEnabled) "App locked on open with PIN" else "Enable PIN to protect app on open",
           checked = appLockEnabled,
           testTag = "toggle_applock",
           onCheckedChange = { checked ->
-            onUpdateSecuritySettings(
-              fingerprintEnabled,
-              passkeyEnabled,
-              checked,
-              currentPin ?: "1234",
-              if (checked) "App Lock enabled" else "App Lock disabled",
-            )
+            if (checked && currentPin.isNullOrBlank()) {
+              showSetupPinDialog = true
+            } else {
+              onUpdateSecuritySettings(
+                fingerprintEnabled,
+                passkeyEnabled,
+                checked,
+                currentPin,
+                if (checked) "App Lock enabled" else "App Lock disabled",
+              )
+            }
           },
         )
-        if (appLockEnabled) {
-          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-          ProfileActionRow(
-            icon = Icons.Filled.Lock,
-            title = "Lock App Now",
-            subtitle = "Test the App Lock screen immediately",
-            onClick = onLockNow,
-            testTag = "lock_app_now_button",
-          )
-        }
       }
 
       Spacer(modifier = Modifier.height(14.dp))
@@ -608,6 +609,14 @@ fun ProfileSettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFF475569),
               )
+              if (isAdmin) {
+                Text(
+                  text = "${AdminConfig.ADMIN_IDENTIFIER} • Authorized Moderator",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = PrimaryBlue,
+                  fontWeight = FontWeight.SemiBold,
+                )
+              }
             }
             Icon(
               imageVector = Icons.Filled.CheckCircle,
@@ -707,6 +716,35 @@ fun ProfileSettingsScreen(
             )
         }
         quickEditMode = null
+      },
+    )
+  }
+
+  if (showAccountLoginDialog) {
+    AccountLoginDialog(
+      onDismiss = { showAccountLoginDialog = false },
+      onLogin = onAccountLogin,
+    )
+  }
+
+  if (showChangePasswordDialog) {
+    AccountPasswordChangeDialog(
+      onDismiss = { showChangePasswordDialog = false },
+      onChangePassword = onChangeAccountPassword,
+    )
+  }
+
+  if (showSetupPinDialog) {
+    SetupPinDialog(
+      onDismiss = { showSetupPinDialog = false },
+      onSavePin = { pin ->
+        onUpdateSecuritySettings(
+          fingerprintEnabled,
+          passkeyEnabled,
+          true,
+          pin,
+          "App Lock enabled with PIN",
+        )
       },
     )
   }
@@ -1509,4 +1547,266 @@ fun AppLockOverlay(
       }
     }
   }
+}
+
+@Composable
+fun AccountLoginDialog(
+  onDismiss: () -> Unit,
+  onLogin: (String, String) -> Unit,
+) {
+  var username by remember { mutableStateOf("") }
+  var password by remember { mutableStateOf("") }
+  var errorText by remember { mutableStateOf<String?>(null) }
+  var showPassword by remember { mutableStateOf(false) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Text(
+        text = "Account Login",
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Bold,
+      )
+    },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = "Enter your registered @username and password to restore or switch accounts.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+          value = username,
+          onValueChange = {
+            username = it.take(32)
+            errorText = null
+          },
+          label = { Text("Username") },
+          placeholder = { Text("@username") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("login_dialog_username_input"),
+        )
+        OutlinedTextField(
+          value = password,
+          onValueChange = {
+            password = it.take(32)
+            errorText = null
+          },
+          label = { Text("Password") },
+          placeholder = { Text("Account password") },
+          singleLine = true,
+          visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+          trailingIcon = {
+            IconButton(onClick = { showPassword = !showPassword }) {
+              Icon(
+                imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                contentDescription = null,
+              )
+            }
+          },
+          modifier = Modifier.fillMaxWidth().testTag("login_dialog_password_input"),
+        )
+        if (!errorText.isNullOrBlank()) {
+          Text(
+            text = errorText.orEmpty(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          val cleanUser = username.trim().removePrefix("@")
+          val cleanPass = password.trim()
+          if (cleanUser.isEmpty()) {
+            errorText = "Enter your username"
+            return@Button
+          }
+          if (cleanPass.length < 4) {
+            errorText = "Password must be at least 4 characters"
+            return@Button
+          }
+          onLogin(cleanUser, cleanPass)
+          onDismiss()
+        },
+        modifier = Modifier.testTag("login_dialog_confirm_button"),
+      ) {
+        Text("Login")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text("Cancel")
+      }
+    },
+  )
+}
+
+@Composable
+fun AccountPasswordChangeDialog(
+  onDismiss: () -> Unit,
+  onChangePassword: (String?, String) -> Unit,
+) {
+  var currentPassword by remember { mutableStateOf("") }
+  var newPassword by remember { mutableStateOf("") }
+  var confirmPassword by remember { mutableStateOf("") }
+  var errorText by remember { mutableStateOf<String?>(null) }
+  var showNewPassword by remember { mutableStateOf(false) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Text(
+        text = "Change Account Password",
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Bold,
+      )
+    },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = "Set a new password for account logins and PIN unlocks.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+          value = currentPassword,
+          onValueChange = {
+            currentPassword = it.take(32)
+            errorText = null
+          },
+          label = { Text("Current Password (if set)") },
+          placeholder = { Text("Leave blank if not set") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("change_pw_current_input"),
+        )
+        OutlinedTextField(
+          value = newPassword,
+          onValueChange = {
+            newPassword = it.take(32)
+            errorText = null
+          },
+          label = { Text("New Password") },
+          placeholder = { Text("4 to 32 characters") },
+          singleLine = true,
+          visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
+          trailingIcon = {
+            IconButton(onClick = { showNewPassword = !showNewPassword }) {
+              Icon(
+                imageVector = if (showNewPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                contentDescription = null,
+              )
+            }
+          },
+          modifier = Modifier.fillMaxWidth().testTag("change_pw_new_input"),
+        )
+        OutlinedTextField(
+          value = confirmPassword,
+          onValueChange = {
+            confirmPassword = it.take(32)
+            errorText = null
+          },
+          label = { Text("Confirm New Password") },
+          placeholder = { Text("Re-enter new password") },
+          singleLine = true,
+          visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
+          modifier = Modifier.fillMaxWidth().testTag("change_pw_confirm_input"),
+        )
+        if (!errorText.isNullOrBlank()) {
+          Text(
+            text = errorText.orEmpty(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          val cleanNew = newPassword.trim()
+          if (cleanNew.length < 4) {
+            errorText = "New password must be at least 4 characters"
+            return@Button
+          }
+          if (cleanNew != confirmPassword.trim()) {
+            errorText = "Passwords do not match"
+            return@Button
+          }
+          onChangePassword(currentPassword.trim().takeIf { it.isNotEmpty() }, cleanNew)
+          onDismiss()
+        },
+        modifier = Modifier.testTag("change_pw_confirm_button"),
+      ) {
+        Text("Save Password")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text("Cancel")
+      }
+    },
+  )
+}
+
+@Composable
+fun SetupPinDialog(
+  onDismiss: () -> Unit,
+  onSavePin: (String) -> Unit,
+) {
+  var pinInput by remember { mutableStateOf("") }
+  var errorText by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Set App Lock PIN") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          "Enter a 4-to-32 character PIN or password to enable App Lock.",
+          style = MaterialTheme.typography.bodyMedium,
+        )
+        OutlinedTextField(
+          value = pinInput,
+          onValueChange = {
+            pinInput = it.take(32)
+            errorText = null
+          },
+          label = { Text("App Lock PIN") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("setup_pin_input"),
+        )
+        if (!errorText.isNullOrBlank()) {
+          Text(
+            text = errorText.orEmpty(),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          val clean = pinInput.trim()
+          if (clean.length < 4) {
+            errorText = "PIN must be at least 4 characters"
+            return@Button
+          }
+          onSavePin(clean)
+          onDismiss()
+        },
+        modifier = Modifier.testTag("setup_pin_confirm_button"),
+      ) {
+        Text("Enable Lock")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text("Cancel")
+      }
+    },
+  )
 }

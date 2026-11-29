@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.R
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatRoom
+import com.example.data.model.MessageReaction
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -12,10 +13,13 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.ListenerRegistration
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
 /**
@@ -103,6 +107,143 @@ class MessageRepository(
       trySend(messages)
     }
     awaitClose { registration.remove() }
+  }
+
+  /**
+   * Observes emoji reactions stored in `chat_rooms/{roomId}/messages/{messageId}/reactions`
+   * subcollections for active messages in real time.
+   */
+  fun observeReactionsForMessages(
+    collectionPath: String,
+    roomVisibility: String,
+    userId: String,
+    messageIdsFlow: Flow<List<String>>,
+  ): Flow<Map<String, List<MessageReaction>>> = callbackFlow {
+    val uid = requireUserId()
+    check(uid == userId) { "Refusing cross-user reaction stream observation." }
+    extractRoomId(collectionPath)
+
+    val normalizedCollection = collectionPath.trimEnd('/')
+    val listeners = mutableMapOf<String, ListenerRegistration>()
+    val reactionsMap = ConcurrentHashMap<String, List<MessageReaction>>()
+
+    val collectorJob = launch {
+      messageIdsFlow.collect { rawIds ->
+        val targetIds = rawIds.filter { it.isNotBlank() }.distinct().takeLast(60).toSet()
+        val staleIds = listeners.keys.filter { it !in targetIds }
+        staleIds.forEach { msgId ->
+          listeners.remove(msgId)?.remove()
+          reactionsMap.remove(msgId)
+        }
+
+        targetIds.forEach { msgId ->
+          if (!listeners.containsKey(msgId)) {
+            val reactionsPath = "$normalizedCollection/$msgId/reactions"
+            val subColRef = db.collection(reactionsPath)
+            val query =
+              if (roomVisibility == ChatRoom.VISIBILITY_PUBLIC) {
+                subColRef.whereEqualTo("roomVisibility", ChatRoom.VISIBILITY_PUBLIC)
+              } else {
+                subColRef.whereArrayContains("memberUids", userId)
+              }
+            val registration =
+              query.addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                  logStreamErrorIfActive(error, OperationType.LIST, reactionsPath, uid)
+                  return@addSnapshotListener
+                }
+                val list =
+                  snapshot
+                    ?.toObjects(
+                      MessageReaction::class.java,
+                      DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    )
+                    ?.sortedBy { (it.createdAt ?: Timestamp(0, 0)).toDate().time }
+                    .orEmpty()
+                if (list.isEmpty()) {
+                  reactionsMap.remove(msgId)
+                } else {
+                  reactionsMap[msgId] = list
+                }
+                trySend(reactionsMap.toMap())
+              }
+            listeners[msgId] = registration
+          }
+        }
+        trySend(reactionsMap.toMap())
+      }
+    }
+
+    awaitClose {
+      collectorJob.cancel()
+      listeners.values.forEach { it.remove() }
+      listeners.clear()
+    }
+  }
+
+  /**
+   * Adds, updates, or removes the user's emoji reaction inside
+   * `chat_rooms/{roomId}/messages/{messageId}/reactions/{userId}`.
+   */
+  suspend fun toggleMessageReaction(
+    collectionPath: String,
+    messageId: String,
+    emoji: String,
+    userName: String,
+    roomVisibility: String,
+    memberUids: List<String>,
+  ): Result<Unit> {
+    val path = "${collectionPath.trimEnd('/')}/$messageId/reactions"
+    return try {
+      val uid = requireUserId()
+      val roomId = extractRoomId(collectionPath)
+      require(messageId.isNotBlank()) { "Message ID is required." }
+      val cleanEmoji = emoji.trim().take(16)
+      require(cleanEmoji.isNotEmpty()) { "Emoji is required." }
+      val cleanName = userName.trim().take(50).ifEmpty { "Chat User" }
+      val safeMembers = memberUids.ifEmpty { listOf(uid) }.distinct().take(50)
+
+      val reactionRef = db.collection(path).document(uid)
+      val existing = reactionRef.get().await()
+      if (existing.exists()) {
+        val currentEmoji = existing.getString("emoji")
+        if (currentEmoji == cleanEmoji) {
+          reactionRef.delete().await()
+        } else {
+          reactionRef
+            .update(
+              mapOf(
+                "emoji" to cleanEmoji,
+                "userName" to cleanName,
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            )
+            .await()
+        }
+      } else {
+        reactionRef
+          .set(
+            mapOf(
+              "messageId" to messageId,
+              "roomId" to roomId,
+              "userId" to uid,
+              "userName" to cleanName,
+              "emoji" to cleanEmoji,
+              "roomVisibility" to roomVisibility,
+              "memberUids" to safeMembers,
+              "createdAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
   }
 
   /**
@@ -347,6 +488,12 @@ class MessageRepository(
       val uid = requireUserId()
       val roomId = extractRoomId(collectionPath)
       require(messageId.isNotBlank()) { "Message ID is required." }
+      runCatching {
+        db.collection("${collectionPath.trimEnd('/')}/$messageId/reactions")
+          .document(uid)
+          .delete()
+          .await()
+      }
       db.collection(collectionPath).document(messageId).delete().await()
 
       // Refresh room last message preview cleanly if readable

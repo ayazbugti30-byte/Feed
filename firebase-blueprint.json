@@ -41,6 +41,22 @@
           "type": "string",
           "description": "Optional user-configured App Lock PIN."
         },
+        "accountPasswordHash": {
+          "type": "string",
+          "description": "SHA-256 hash of user-configured @username account password."
+        },
+        "deletedRoomIds": {
+          "type": "string",
+          "description": "Per-user persistently deleted/hidden chat room IDs."
+        },
+        "blockedUserIds": {
+          "type": "string",
+          "description": "Per-user blocked peer/room IDs persisted in backend."
+        },
+        "renamedRooms": {
+          "type": "object",
+          "description": "Map of roomId to user-customized chat title."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -302,6 +318,63 @@
         "updatedAt"
       ]
     },
+    "MessageReaction": {
+      "title": "MessageReaction",
+      "description": "Emoji reaction stored in a subcollection under a specific chat message document.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "description": "Parent ChatMessage document ID."
+        },
+        "roomId": {
+          "type": "string",
+          "description": "Parent ChatRoom document ID."
+        },
+        "userId": {
+          "type": "string",
+          "description": "Reacting user's Firebase UID matching reaction document ID."
+        },
+        "userName": {
+          "type": "string",
+          "description": "Display name of the reacting user."
+        },
+        "emoji": {
+          "type": "string",
+          "description": "Reaction emoji character(s)."
+        },
+        "roomVisibility": {
+          "type": "string",
+          "enum": ["PUBLIC", "PRIVATE"],
+          "description": "Denormalized visibility from parent room for fast rule checks."
+        },
+        "memberUids": {
+          "type": "string",
+          "description": "Denormalized member UIDs list from parent room."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when reaction was added."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when reaction was updated."
+        }
+      },
+      "required": [
+        "messageId",
+        "roomId",
+        "userId",
+        "userName",
+        "emoji",
+        "roomVisibility",
+        "memberUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "StatusUpdate": {
       "title": "StatusUpdate",
       "description": "A public story / status update posted by a user with optional media zoom and view counter.",
@@ -400,6 +473,14 @@
         "durationSeconds": {
           "type": "integer",
           "description": "Call duration in seconds."
+        },
+        "seen": {
+          "type": "boolean",
+          "description": "True only after the recipient actually received/viewed/answered the call."
+        },
+        "voiceCallId": {
+          "type": "string",
+          "description": "Linked voice_calls document ID."
         },
         "createdAt": {
           "type": "string",
@@ -504,6 +585,7 @@
         "callerMuted": { "type": "boolean" },
         "calleeMuted": { "type": "boolean" },
         "speakerOn": { "type": "boolean" },
+        "seenByCallee": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -535,6 +617,23 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when last updated." }
       },
       "required": ["userId", "displayName", "bannedAt", "updatedAt"]
+    },
+    "AccountCredentialRecord": {
+      "title": "AccountCredentialRecord",
+      "description": "Cross-Gmail @username + password account registry keyed by SHA-256(username:password) enabling secure recovery across Gmail logins.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "dateOfBirth": { "type": "string" },
+        "bio": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "bannerUrl": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "ownerUid", "displayName", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -553,6 +652,10 @@
     "/chat_rooms/{roomId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "Real-time messages inside a chat room."
+    },
+    "/chat_rooms/{roomId}/messages/{messageId}/reactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/MessageReaction" },
+      "description": "Emoji reactions stored in a subcollection under a specific message document."
     },
     "/statuses/{statusId}": {
       "schema": { "$ref": "#/entities/StatusUpdate" },
@@ -573,6 +676,10 @@
     "/banned_users/{userId}": {
       "schema": { "$ref": "#/entities/BannedUserRecord" },
       "description": "Strict ID ban records synced live to the admin moderation panel and client lockout checks."
+    },
+    "/account_credentials/{credentialId}": {
+      "schema": { "$ref": "#/entities/AccountCredentialRecord" },
+      "description": "Non-enumerable credential records keyed by SHA-256(username:password) for cross-Gmail account recovery."
     }
   }
 }

@@ -19,6 +19,25 @@ data class UserPrivate(
   val passkeyEnabled: Boolean = false,
   val appLockEnabled: Boolean = false,
   val appLockPin: String? = null,
+  val accountPasswordHash: String? = null,
+  val deletedRoomIds: List<String> = emptyList(),
+  val blockedUserIds: List<String> = emptyList(),
+  val renamedRooms: Map<String, String> = emptyMap(),
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AccountCredentialRecord(
+  @DocumentId val id: String = "",
+  val username: String = "",
+  val ownerUid: String = "",
+  val displayName: String = "",
+  val dateOfBirth: String? = null,
+  val bio: String? = null,
+  val avatarUrl: String? = null,
+  val bannerUrl: String? = null,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -105,6 +124,21 @@ data class ChatMessage(
 
 @Keep
 @IgnoreExtraProperties
+data class MessageReaction(
+  @DocumentId val id: String = "",
+  val messageId: String = "",
+  val roomId: String = "",
+  val userId: String = "",
+  val userName: String = "",
+  val emoji: String = "",
+  val roomVisibility: String = ChatRoom.VISIBILITY_PRIVATE,
+  val memberUids: List<String> = emptyList(),
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
 data class StatusUpdate(
   @DocumentId val id: String = "",
   val userId: String = "",
@@ -139,6 +173,8 @@ data class CallLog(
   val callType: String = CALL_VOICE,
   val direction: String = DIRECTION_OUTGOING,
   val durationSeconds: Long = 0L,
+  val seen: Boolean = false,
+  val voiceCallId: String? = null,
   @ServerTimestamp val createdAt: Timestamp? = null,
 ) {
   companion object {
@@ -154,19 +190,26 @@ data class PendingOnboardingProfile(
   val username: String? = null,
   val dateOfBirth: String? = null,
   val appLockPin: String? = null,
+  val isReturningLogin: Boolean = false,
 )
 
 object AdminConfig {
-  const val ADMIN_EMAIL = "admin@chatfeed.com"
-  const val ADMIN_HANDLE = "admin"
+  const val ADMIN_EMAIL = "ayazbugti100@gmail.com"
+  const val ADMIN_IDENTIFIER = "Ayaz Bugti 100"
+  const val ADMIN_DISPLAY_NAME = "Ayaz Bugti"
+  const val ADMIN_HANDLE = "ayaz_bugti"
 
-  fun isAdminEmail(email: String?): Boolean = true
+  fun isAdminEmail(email: String?): Boolean =
+    email?.trim()?.equals(ADMIN_EMAIL, ignoreCase = true) == true
 
   fun hasExclusiveBlueTick(
     verified: Boolean = false,
     username: String? = null,
     email: String? = null,
-  ): Boolean = true
+  ): Boolean =
+    verified ||
+      isAdminEmail(email) ||
+      username?.trim()?.removePrefix("@")?.equals(ADMIN_HANDLE, ignoreCase = true) == true
 }
 
 @Keep
@@ -209,6 +252,7 @@ data class VoiceCallSession(
   val callerMuted: Boolean = false,
   val calleeMuted: Boolean = false,
   val speakerOn: Boolean = false,
+  val seenByCallee: Boolean = false,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {

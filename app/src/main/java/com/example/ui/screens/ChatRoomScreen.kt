@@ -108,6 +108,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -115,6 +117,7 @@ import com.example.audio.VoiceAudioManager
 import com.example.data.model.CallLog
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatRoom
+import com.example.data.model.MessageReaction
 import com.example.data.model.PublicProfile
 import com.example.ui.components.ChatDoodleWallpaper
 import com.example.ui.components.CloudSafeImage
@@ -146,11 +149,13 @@ fun ChatRoomScreen(
   isPeerVerified: Boolean = false,
   isPeerHasActiveStory: Boolean = false,
   isRoomBanned: Boolean = false,
+  isPeerBlocked: Boolean = false,
   canReport: Boolean = false,
   isNetworkOnline: Boolean = true,
   isDarkTheme: Boolean = false,
   onToggleTheme: () -> Unit = {},
   messagesState: UiState<List<ChatMessage>>,
+  reactionsByMessageId: Map<String, List<MessageReaction>> = emptyMap(),
   feedbackMessage: String?,
   onClearFeedback: () -> Unit,
   onBack: () -> Unit,
@@ -158,9 +163,11 @@ fun ChatRoomScreen(
   onSendVoiceMessage: (String, Long, String, ReplyQuote?) -> Unit = { _, _, _, _ -> },
   onUpdateMessage: (String, String) -> Unit,
   onDeleteMessage: (String) -> Unit,
+  onToggleReaction: (ChatMessage, String) -> Unit = { _, _ -> },
   onMarkMessagesRead: (List<String>) -> Unit = {},
   onTypingInputChanged: (String) -> Unit = {},
   onClearTyping: () -> Unit = {},
+  onHeaderAvatarClick: () -> Unit = {},
   onStartVoiceCall: (String, String, String?, Boolean) -> Unit = { _, _, _, _ -> },
   onLogCall: (String, String, String?, String) -> Unit,
   onReportRoom: () -> Unit = {},
@@ -299,7 +306,8 @@ fun ChatRoomScreen(
         .keys
         .toList()
     }
-  val isOtherUserTyping = !isRoomBanned && activeTypingUids.isNotEmpty()
+  val isInteractionDisabled = isRoomBanned || isPeerBlocked
+  val isOtherUserTyping = !isInteractionDisabled && activeTypingUids.isNotEmpty()
 
   // Adaptive theme colors (White theme vs Black theme) + crisp white overlay when peer Profile Banner is set
   val hasHeaderBanner = !displayBannerUrl.isNullOrBlank()
@@ -384,10 +392,14 @@ fun ChatRoomScreen(
               name = displayTitle,
               avatarUrl = displayAvatarUrl,
               size = 42.dp,
-              showOnlineDot = true,
+              showOnlineDot = !isInteractionDisabled,
               isGroup = room.type != ChatRoom.TYPE_DIRECT,
               hasActiveStory = isPeerHasActiveStory,
               borderColor = if (hasHeaderBanner) Color.White.copy(alpha = 0.85f) else headerDivider,
+              modifier =
+                Modifier.clip(CircleShape)
+                  .clickable(onClick = onHeaderAvatarClick)
+                  .testTag("room_header_avatar_button"),
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -427,6 +439,7 @@ fun ChatRoomScreen(
                 text =
                   when {
                     isRoomBanned -> "This account/chat is banned"
+                    isPeerBlocked -> "Blocked"
                     isOtherUserTyping -> typingLabel
                     isNetworkOnline -> "online"
                     else -> "Offline • Queued for sync"
@@ -436,6 +449,7 @@ fun ChatRoomScreen(
                 color =
                   when {
                     isRoomBanned -> Color(0xFFFCA5A5)
+                    isPeerBlocked -> Color(0xFFFCD34D)
                     isOtherUserTyping -> if (hasHeaderBanner) Color(0xFF6EE7B7) else WhatsAppAccentGreen
                     isNetworkOnline -> headerSubColor
                     else -> Color(0xFFFCD34D)
@@ -453,6 +467,10 @@ fun ChatRoomScreen(
             onClick = {
               if (isRoomBanned) {
                 onNotify("This account/chat is banned")
+                return@IconButton
+              }
+              if (isPeerBlocked) {
+                onNotify("This user is blocked. Unblock from chat options to call.")
                 return@IconButton
               }
               val peerId = room.memberUids.firstOrNull { it != currentUserId } ?: room.id
@@ -475,6 +493,10 @@ fun ChatRoomScreen(
             onClick = {
               if (isRoomBanned) {
                 onNotify("This account/chat is banned")
+                return@IconButton
+              }
+              if (isPeerBlocked) {
+                onNotify("This user is blocked. Unblock from chat options to call.")
                 return@IconButton
               }
               val peerId = room.memberUids.firstOrNull { it != currentUserId } ?: room.id
@@ -772,6 +794,18 @@ fun ChatRoomScreen(
                               }
                             }
                           }
+
+                          val msgReactions = reactionsByMessageId[msg.id].orEmpty()
+                          if (msgReactions.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(5.dp))
+                            MessageReactionsRow(
+                              messageId = msg.id,
+                              reactions = msgReactions,
+                              currentUserId = currentUserId,
+                              isDarkTheme = isDarkTheme,
+                              onReactionClick = { emoji -> onToggleReaction(msg, emoji) },
+                            )
+                          }
                         }
                       }
                     }
@@ -788,7 +822,7 @@ fun ChatRoomScreen(
         }
 
         // Quick Emoji tray
-        AnimatedVisibility(visible = showEmojiTray && !isRecording && !isRoomBanned) {
+        AnimatedVisibility(visible = showEmojiTray && !isRecording && !isInteractionDisabled) {
           Surface(
             color = composerPillBg,
             tonalElevation = 2.dp,
@@ -823,7 +857,7 @@ fun ChatRoomScreen(
         }
 
         // Quoted Reply Preview Banner above Composer
-        AnimatedVisibility(visible = replyingToMessage != null && !isRoomBanned) {
+        AnimatedVisibility(visible = replyingToMessage != null && !isInteractionDisabled) {
           val replyMsg = replyingToMessage
           if (replyMsg != null) {
             Surface(
@@ -897,6 +931,19 @@ fun ChatRoomScreen(
               color = Color(0xFFEF4444),
               fontWeight = FontWeight.SemiBold,
               modifier = Modifier.fillMaxWidth().padding(16.dp),
+            )
+          }
+        } else if (isPeerBlocked) {
+          Surface(
+            color = composerPillBg,
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+          ) {
+            Text(
+              text = "This user is blocked. Unblock from chat options to message or call.",
+              style = MaterialTheme.typography.bodyMedium,
+              color = Color(0xFFD97706),
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.fillMaxWidth().padding(16.dp).testTag("blocked_chat_composer_notice"),
             )
           }
         } else if (isRecording) {
@@ -1180,173 +1227,287 @@ fun ChatRoomScreen(
     }
   }
 
-  // Message & Voice Note Actions Dialog (Reply, Edit own text, Permanent Delete on both sides)
+  // Compact Message Action Pop-Up (Quick Emoji Reactions Bar + Reply, Edit, Permanent Delete)
   selectedActionMessage?.let { target ->
     val isMine = target.senderId == currentUserId
     val canEdit = isMine && target.messageType == ChatMessage.TYPE_TEXT
+    val reactionChoices = listOf("❤️", "😂", "😮", "😢", "🙏", "👍", "🔥")
+    val existingMyEmoji =
+      reactionsByMessageId[target.id]
+        ?.firstOrNull { it.userId == currentUserId }
+        ?.emoji
+    val popupBg = if (isDarkTheme) Color(0xFF1F2C34) else Color.White
+    val popupBorder = if (isDarkTheme) Color(0xFF2A3942) else Color(0xFFE2E8F0)
+    val popupPrimaryText = if (isDarkTheme) Color(0xFFE9EDEF) else Color(0xFF0F172A)
+    val popupMutedText = if (isDarkTheme) Color(0xFF94A3B8) else Color(0xFF64748B)
 
-    AlertDialog(
+    Dialog(
       onDismissRequest = {
         selectedActionMessage = null
         isEditingMessage = false
       },
-      title = {
-        Text(
-          when {
-            isEditingMessage -> "Edit Message"
-            target.messageType == ChatMessage.TYPE_VOICE -> "Voice Message Options"
-            else -> "Message Options"
+      properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+      Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = popupBg,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, popupBorder),
+        modifier =
+          Modifier.fillMaxWidth()
+            .padding(horizontal = 28.dp)
+            .widthIn(max = 300.dp)
+            .testTag("message_action_popup"),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          // Quick Emoji Reaction Bar
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (isDarkTheme) Color(0xFF111B21) else Color(0xFFF8FAFC))
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            reactionChoices.forEach { emoji ->
+              val isSelectedEmoji = existingMyEmoji == emoji
+              Box(
+                modifier =
+                  Modifier.size(34.dp)
+                    .clip(CircleShape)
+                    .background(
+                      if (isSelectedEmoji) WhatsAppAccentGreen.copy(alpha = 0.22f)
+                      else Color.Transparent
+                    )
+                    .clickable {
+                      onToggleReaction(target, emoji)
+                      selectedActionMessage = null
+                      isEditingMessage = false
+                    }
+                    .testTag("reaction_picker_$emoji"),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(text = emoji, fontSize = 19.sp)
+              }
+            }
           }
-        )
-      },
-      text = {
-        if (isEditingMessage) {
-          OutlinedTextField(
-            value = editText,
-            onValueChange = { editText = it.take(2000) },
-            label = { Text("Message text") },
-            maxLines = 4,
-            modifier = Modifier.fillMaxWidth().testTag("edit_message_input"),
-          )
-        } else {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-              text =
-                if (target.messageType == ChatMessage.TYPE_VOICE) {
-                  "Voice note (${VoiceAudioManager.formatDuration(target.audioDurationMs)}) from ${target.senderName.ifBlank { displayTitle }}"
-                } else {
-                  "\"${target.text}\""
-                },
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 3,
-              overflow = TextOverflow.Ellipsis,
-            )
 
-            // Reply action (available for EVERY incoming and outgoing message & voice note)
-            Surface(
-              shape = RoundedCornerShape(14.dp),
-              color = WhatsAppAccentGreen.copy(alpha = 0.12f),
-              modifier =
-                Modifier.fillMaxWidth()
-                  .clip(RoundedCornerShape(14.dp))
-                  .testTag("action_reply_message"),
+          if (isEditingMessage) {
+            OutlinedTextField(
+              value = editText,
+              onValueChange = { editText = it.take(2000) },
+              label = { Text("Edit message") },
+              maxLines = 4,
+              modifier = Modifier.fillMaxWidth().testTag("edit_message_input"),
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.End,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
               TextButton(
                 onClick = {
-                  replyingToMessage = target
                   selectedActionMessage = null
                   isEditingMessage = false
-                },
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Icon(
-                  imageVector = Icons.AutoMirrored.Filled.Reply,
-                  contentDescription = null,
-                  tint = WhatsAppAccentGreen,
-                  modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                  "Reply",
-                  color = WhatsAppAccentGreen,
-                  fontWeight = FontWeight.SemiBold,
-                )
-              }
-            }
-
-            if (canEdit) {
-              Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = PrimaryBlue.copy(alpha = 0.12f),
-                modifier =
-                  Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .testTag("action_edit_message"),
-              ) {
-                TextButton(
-                  onClick = { isEditingMessage = true },
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Icon(
-                    imageVector = Icons.Filled.Edit,
-                    contentDescription = null,
-                    tint = PrimaryBlue,
-                    modifier = Modifier.size(18.dp),
-                  )
-                  Spacer(modifier = Modifier.width(8.dp))
-                  Text("Edit Message", color = PrimaryBlue, fontWeight = FontWeight.SemiBold)
                 }
+              ) {
+                Text(stringResource(R.string.action_cancel), color = popupMutedText)
               }
-            }
-
-            // Permanent Delete (removes from Firestore for both sender & receiver)
-            Surface(
-              shape = RoundedCornerShape(14.dp),
-              color = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
-              modifier =
-                Modifier.fillMaxWidth()
-                  .clip(RoundedCornerShape(14.dp))
-                  .testTag("action_delete_message"),
-            ) {
-              TextButton(
+              Spacer(modifier = Modifier.width(6.dp))
+              Button(
                 onClick = {
-                  onDeleteMessage(target.id)
-                  if (replyingToMessage?.id == target.id) {
-                    replyingToMessage = null
+                  val trimmed = editText.trim()
+                  if (trimmed.isNotEmpty() && trimmed != target.text) {
+                    onUpdateMessage(target.id, trimmed)
                   }
                   selectedActionMessage = null
                   isEditingMessage = false
                 },
-                modifier = Modifier.fillMaxWidth(),
+                enabled = editText.trim().isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(containerColor = WhatsAppAccentGreen),
+                modifier = Modifier.testTag("save_edited_message_button"),
+              ) {
+                Text("Save", color = Color.White)
+              }
+            }
+          } else {
+            Text(
+              text =
+                if (target.messageType == ChatMessage.TYPE_VOICE) {
+                  "Voice note (${VoiceAudioManager.formatDuration(target.audioDurationMs)})"
+                } else {
+                  "\"${target.text}\""
+                },
+              style = MaterialTheme.typography.bodySmall,
+              color = popupMutedText,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            HorizontalDivider(color = popupBorder)
+
+            Row(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .clip(RoundedCornerShape(12.dp))
+                  .clickable {
+                    replyingToMessage = target
+                    selectedActionMessage = null
+                    isEditingMessage = false
+                  }
+                  .testTag("action_reply_message")
+                  .padding(horizontal = 10.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.Reply,
+                contentDescription = "Reply",
+                tint = WhatsAppAccentGreen,
+                modifier = Modifier.size(19.dp),
+              )
+              Text(
+                text = "Reply",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = popupPrimaryText,
+              )
+            }
+
+            if (canEdit) {
+              Row(
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { isEditingMessage = true }
+                    .testTag("action_edit_message")
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
               ) {
                 Icon(
-                  imageVector = Icons.Filled.DeleteOutline,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.error,
-                  modifier = Modifier.size(18.dp),
+                  imageVector = Icons.Filled.Edit,
+                  contentDescription = "Edit",
+                  tint = PrimaryBlue,
+                  modifier = Modifier.size(19.dp),
                 )
-                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                  "Delete Permanently",
-                  color = MaterialTheme.colorScheme.error,
+                  text = "Edit",
+                  style = MaterialTheme.typography.bodyMedium,
                   fontWeight = FontWeight.SemiBold,
+                  color = PrimaryBlue,
                 )
               }
             }
+
+            Row(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .clip(RoundedCornerShape(12.dp))
+                  .clickable {
+                    onDeleteMessage(target.id)
+                    if (replyingToMessage?.id == target.id) {
+                      replyingToMessage = null
+                    }
+                    selectedActionMessage = null
+                    isEditingMessage = false
+                  }
+                  .testTag("action_delete_message")
+                  .padding(horizontal = 10.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.DeleteOutline,
+                contentDescription = "Delete",
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(19.dp),
+              )
+              Text(
+                text = "Delete",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.error,
+              )
+            }
           }
         }
-      },
-      confirmButton = {
-        if (isEditingMessage) {
-          Button(
-            onClick = {
-              val trimmed = editText.trim()
-              if (trimmed.isNotEmpty() && trimmed != target.text) {
-                onUpdateMessage(target.id, trimmed)
-              }
-              selectedActionMessage = null
-              isEditingMessage = false
-            },
-            enabled = editText.trim().isNotEmpty(),
-            colors = ButtonDefaults.buttonColors(containerColor = WhatsAppAccentGreen),
-            modifier = Modifier.testTag("save_edited_message_button"),
-          ) {
-            Text("Save", color = Color.White)
-          }
+      }
+    }
+  }
+}
+
+@Composable
+private fun MessageReactionsRow(
+  messageId: String,
+  reactions: List<MessageReaction>,
+  currentUserId: String,
+  isDarkTheme: Boolean,
+  onReactionClick: (String) -> Unit,
+) {
+  val grouped =
+    remember(reactions) {
+      reactions
+        .filter { it.emoji.isNotBlank() }
+        .groupBy { it.emoji }
+        .entries
+        .toList()
+    }
+  if (grouped.isEmpty()) return
+
+  Row(
+    modifier =
+      Modifier.horizontalScroll(rememberScrollState())
+        .testTag("message_reactions_$messageId"),
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    grouped.forEach { (emoji, list) ->
+      val reactedByMe = list.any { it.userId == currentUserId }
+      val pillBg =
+        when {
+          reactedByMe && isDarkTheme -> Color(0xFF00796B).copy(alpha = 0.45f)
+          reactedByMe -> WhatsAppAccentGreen.copy(alpha = 0.18f)
+          isDarkTheme -> Color(0xFF182229)
+          else -> Color(0xFFF1F5F9)
         }
-      },
-      dismissButton = {
-        TextButton(
-          onClick = {
-            selectedActionMessage = null
-            isEditingMessage = false
-          }
+      val pillBorder =
+        when {
+          reactedByMe -> WhatsAppAccentGreen.copy(alpha = 0.7f)
+          isDarkTheme -> Color(0xFF2A3942)
+          else -> Color(0xFFCBD5E1)
+        }
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = pillBg,
+        border = BorderStroke(1.dp, pillBorder),
+        modifier =
+          Modifier.clip(RoundedCornerShape(14.dp))
+            .clickable { onReactionClick(emoji) },
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-          Text(stringResource(R.string.action_cancel))
+          Text(text = emoji, fontSize = 13.sp)
+          if (list.size > 1) {
+            Text(
+              text = list.size.toString(),
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color = if (isDarkTheme) Color(0xFFE9EDEF) else Color(0xFF334155),
+              fontSize = 11.sp,
+            )
+          }
         }
-      },
-    )
+      }
+    }
   }
 }
 

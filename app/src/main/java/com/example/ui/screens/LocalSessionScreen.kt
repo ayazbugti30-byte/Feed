@@ -104,6 +104,8 @@ fun LocalSessionScreen(
   var searchQuery by remember { mutableStateOf("") }
   var showOverflowMenu by remember { mutableStateOf(false) }
   var showEditProfileDialog by remember { mutableStateOf(false) }
+  var showStoryCreatorDialog by remember { mutableStateOf(false) }
+  var showUsernamePopup by remember { mutableStateOf(false) }
   var feedbackMessage by remember { mutableStateOf<String?>(null) }
   var isAppUnlockedThisSession by remember(account.userId) { mutableStateOf(true) }
 
@@ -220,7 +222,7 @@ fun LocalSessionScreen(
           selectedTab = FeedFilterTab.GROUPS
           bottomNav = BottomNavDestination.HOME
         },
-        onCenterClick = { isRoomOpen = true },
+        onCenterClick = { showStoryCreatorDialog = true },
         onSelectCalls = {
           selectedTab = FeedFilterTab.CALLS
           bottomNav = BottomNavDestination.HOME
@@ -231,7 +233,13 @@ fun LocalSessionScreen(
     floatingActionButton = {
       if (bottomNav == BottomNavDestination.HOME) {
         FloatingActionButton(
-          onClick = { isRoomOpen = true },
+          onClick = {
+            if (selectedTab == FeedFilterTab.STATUS) {
+              showStoryCreatorDialog = true
+            } else {
+              showUsernamePopup = true
+            }
+          },
           shape = CircleShape,
           containerColor = PrimaryBlue,
           contentColor = Color.White,
@@ -452,23 +460,30 @@ fun LocalSessionScreen(
     }
   }
 
-  if (showEditProfileDialog) {
-    EditProfileDialog(
-      profile = myProfile,
-      fallbackName = account.fullName,
-      onDismiss = { showEditProfileDialog = false },
-      onSave = { name, username, bio, avatar, banner, dob ->
-        accountStore
-          .updateProfile(name, username, bio, avatar, banner, dob)
-          .onSuccess { feedbackMessage = "Profile updated" }
-          .onFailure { err -> feedbackMessage = err.localizedMessage }
+  if (showStoryCreatorDialog) {
+    StoryCreatorDialog(
+      onDismiss = { showStoryCreatorDialog = false },
+      onPostStory = { uri, type, caption, fontId ->
+        feedbackMessage = "Story posted successfully!"
       },
     )
   }
 
-  if (account.appLockEnabled && !isAppUnlockedThisSession) {
+  if (showUsernamePopup) {
+    GlassUsernamePopup(
+      errorMessage = null,
+      onClearError = {},
+      onDismiss = { showUsernamePopup = false },
+      onAddUsername = { username ->
+        feedbackMessage = "Added @$username to local chat"
+        showUsernamePopup = false
+      },
+    )
+  }
+
+  if (account.appLockEnabled && !account.appLockPin.isNullOrBlank() && !isAppUnlockedThisSession) {
     AppLockOverlay(
-      expectedPin = account.password ?: "1234",
+      expectedPin = account.appLockPin ?: "1234",
       fingerprintEnabled = account.fingerprintEnabled,
       onUnlock = { isAppUnlockedThisSession = true },
       onSignOut = onSignOut,

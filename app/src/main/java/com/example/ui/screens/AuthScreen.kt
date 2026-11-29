@@ -192,9 +192,14 @@ fun AuthScreen(
       errorMessage = "Password must be 4 to 32 characters."
       return false to null
     }
+    val cleanUsername = loginUsername.trim().removePrefix("@").takeIf { it.isNotEmpty() }
     val profile =
-      if (cleanPassword.isNotEmpty()) {
-        PendingOnboardingProfile(appLockPin = cleanPassword)
+      if (cleanUsername != null || cleanPassword.isNotEmpty()) {
+        PendingOnboardingProfile(
+          username = cleanUsername,
+          appLockPin = cleanPassword.takeIf { it.isNotEmpty() },
+          isReturningLogin = true,
+        )
       } else {
         null
       }

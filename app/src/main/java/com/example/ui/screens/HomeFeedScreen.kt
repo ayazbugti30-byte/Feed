@@ -78,8 +78,14 @@ import com.example.data.model.StatusUpdate
 import com.example.data.model.VoiceCallSession
 import com.example.ui.components.ChatFeedBottomBar
 import com.example.ui.components.ChatFeedBrandTitle
+import com.example.ui.components.ChatItemCompactMenuDialog
 import com.example.ui.components.ChatRoomCard
 import com.example.ui.components.EmptyFeedState
+import com.example.ui.components.FullScreenPhotoViewerDialog
+import com.example.ui.components.ProfilePreviewPopup
+import com.example.ui.components.ProfilePreviewTarget
+import com.example.ui.components.RenameChatDialog
+import com.example.ui.components.StoriesStrip
 import com.example.ui.components.formatChatTimestamp
 import com.example.ui.theme.DeepPlum
 import com.example.ui.theme.InputFill
@@ -137,6 +143,9 @@ fun HomeFeedScreen(
   val isStrictIdBanned by viewModel.isStrictIdBanned.collectAsStateWithLifecycle()
   val myBanRecord by viewModel.myBanRecord.collectAsStateWithLifecycle()
   val activeMessagesState by chatViewModel.messages.collectAsStateWithLifecycle()
+  val reactionsByMessageId by chatViewModel.reactionsByMessageId.collectAsStateWithLifecycle()
+  val blockedUserIds by viewModel.blockedUserIds.collectAsStateWithLifecycle()
+  val renamedRooms by viewModel.renamedRooms.collectAsStateWithLifecycle()
   val isAppUnlockedThisSession by viewModel.isAppUnlockedThisSession.collectAsStateWithLifecycle()
   val isAdminAlertsChatOpen by viewModel.isAdminAlertsChatOpen.collectAsStateWithLifecycle()
   val activeVoiceCall by viewModel.activeVoiceCall.collectAsStateWithLifecycle()
@@ -176,6 +185,20 @@ fun HomeFeedScreen(
   var reportTarget by remember { mutableStateOf<ReportTarget?>(null) }
   var viewingStoryId by remember { mutableStateOf<String?>(null) }
   var isCallMinimized by remember(activeVoiceCall?.id) { mutableStateOf(false) }
+  var selectedRoomForMenu by remember { mutableStateOf<ChatRoom?>(null) }
+  var renamingRoom by remember { mutableStateOf<ChatRoom?>(null) }
+  var profilePreviewTarget by remember { mutableStateOf<ProfilePreviewTarget?>(null) }
+  var fullScreenPhotoTarget by remember { mutableStateOf<ProfilePreviewTarget?>(null) }
+
+  LaunchedEffect(activeVoiceCall?.id, activeVoiceCall?.status) {
+    val call = activeVoiceCall ?: return@LaunchedEffect
+    val isCaller = call.callerUid == viewModel.currentUserId
+    if ((!isCaller && call.status == VoiceCallSession.STATUS_RINGING) ||
+      call.status == VoiceCallSession.STATUS_CONNECTED
+    ) {
+      isCallMinimized = false
+    }
+  }
 
   val profilesList = (profilesState as? UiState.Success)?.data.orEmpty()
   val profilesById = remember(profilesList) { profilesList.associateBy { it.userId } }
@@ -276,6 +299,7 @@ fun HomeFeedScreen(
             session = callSession,
             currentUserId = viewModel.currentUserId,
             onExpand = { isCallMinimized = false },
+            onAccept = { viewModel.acceptVoiceCall(it) },
             onEnd = { viewModel.endVoiceCall(it) },
             modifier = Modifier.align(Alignment.TopCenter),
           )
@@ -306,7 +330,7 @@ fun HomeFeedScreen(
   if (currentRoom != null) {
     val liveRoom = chatRoomsList.firstOrNull { it.id == currentRoom.id } ?: currentRoom
     val (resolvedTitle, resolvedAvatar) =
-      resolveRoomDisplay(liveRoom, viewModel.currentUserId, profilesById)
+      resolveRoomDisplay(liveRoom, viewModel.currentUserId, profilesById, renamedRooms)
     val otherUid =
       if (liveRoom.type == ChatRoom.TYPE_DIRECT) {
         liveRoom.memberUids.firstOrNull { it != viewModel.currentUserId }
@@ -323,6 +347,7 @@ fun HomeFeedScreen(
           username = peerProfile.username,
         )
     val isRoomBanned = viewModel.isRoomOrPeerBanned(liveRoom)
+    val isPeerBlocked = viewModel.isRoomOrPeerBlocked(liveRoom)
     val canReport = otherUid != null && otherUid != viewModel.currentUserId
 
     val mySenderName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: fallbackName
@@ -338,11 +363,13 @@ fun HomeFeedScreen(
         isPeerVerified = isPeerVerified,
         isPeerHasActiveStory = otherUid != null && liveStories.any { it.userId == otherUid },
         isRoomBanned = isRoomBanned,
+        isPeerBlocked = isPeerBlocked,
         canReport = canReport,
         isNetworkOnline = isNetworkOnline,
         isDarkTheme = isDarkTheme,
         onToggleTheme = onToggleTheme,
         messagesState = activeMessagesState,
+        reactionsByMessageId = reactionsByMessageId,
         feedbackMessage = chatFeedbackMessage ?: feedbackMessage,
         onClearFeedback = {
           chatViewModel.clearFeedback()
@@ -351,51 +378,73 @@ fun HomeFeedScreen(
         onBack = { viewModel.closeRoom() },
         onSendMessage = { text, type, replyQuote ->
           viewModel.clearTypingStatus(liveRoom.id)
-          if (viewModel.isRoomOrPeerBanned(liveRoom)) {
-            viewModel.showFeedback("This account/chat is banned")
-          } else {
-            chatViewModel.sendMessage(
-              collectionPath = "chat_rooms/${liveRoom.id}/messages",
-              text = text,
-              senderName = mySenderName,
-              senderAvatarUrl = mySenderAvatar,
-              roomVisibility = liveRoom.visibility,
-              memberUids = liveRoom.memberUids,
-              messageType = type,
-              replyToMessageId = replyQuote?.messageId,
-              replyToSenderName = replyQuote?.senderName,
-              replyToText = replyQuote?.text,
-              replyToMessageType = replyQuote?.messageType,
-            )
+          when {
+            viewModel.isRoomOrPeerBanned(liveRoom) ->
+              viewModel.showFeedback("This account/chat is banned")
+            viewModel.isRoomOrPeerBlocked(liveRoom) ->
+              viewModel.showFeedback("This user is blocked. Unblock from chat options to message.")
+            else -> {
+              chatViewModel.sendMessage(
+                collectionPath = "chat_rooms/${liveRoom.id}/messages",
+                text = text,
+                senderName = mySenderName,
+                senderAvatarUrl = mySenderAvatar,
+                roomVisibility = liveRoom.visibility,
+                memberUids = liveRoom.memberUids,
+                messageType = type,
+                replyToMessageId = replyQuote?.messageId,
+                replyToSenderName = replyQuote?.senderName,
+                replyToText = replyQuote?.text,
+                replyToMessageType = replyQuote?.messageType,
+              )
+            }
           }
         },
         onSendVoiceMessage = { audioBase64, durationMs, text, replyQuote ->
           viewModel.clearTypingStatus(liveRoom.id)
-          if (viewModel.isRoomOrPeerBanned(liveRoom)) {
-            viewModel.showFeedback("This account/chat is banned")
-          } else {
-            chatViewModel.sendMessage(
-              collectionPath = "chat_rooms/${liveRoom.id}/messages",
-              text = text,
-              senderName = mySenderName,
-              senderAvatarUrl = mySenderAvatar,
-              roomVisibility = liveRoom.visibility,
-              memberUids = liveRoom.memberUids,
-              messageType = ChatMessage.TYPE_VOICE,
-              audioBase64 = audioBase64,
-              audioDurationMs = durationMs,
-              replyToMessageId = replyQuote?.messageId,
-              replyToSenderName = replyQuote?.senderName,
-              replyToText = replyQuote?.text,
-              replyToMessageType = replyQuote?.messageType,
-            )
+          when {
+            viewModel.isRoomOrPeerBanned(liveRoom) ->
+              viewModel.showFeedback("This account/chat is banned")
+            viewModel.isRoomOrPeerBlocked(liveRoom) ->
+              viewModel.showFeedback("This user is blocked. Unblock from chat options to message.")
+            else -> {
+              chatViewModel.sendMessage(
+                collectionPath = "chat_rooms/${liveRoom.id}/messages",
+                text = text,
+                senderName = mySenderName,
+                senderAvatarUrl = mySenderAvatar,
+                roomVisibility = liveRoom.visibility,
+                memberUids = liveRoom.memberUids,
+                messageType = ChatMessage.TYPE_VOICE,
+                audioBase64 = audioBase64,
+                audioDurationMs = durationMs,
+                replyToMessageId = replyQuote?.messageId,
+                replyToSenderName = replyQuote?.senderName,
+                replyToText = replyQuote?.text,
+                replyToMessageType = replyQuote?.messageType,
+              )
+            }
           }
         },
         onUpdateMessage = { msgId, newText -> chatViewModel.updateMessage(msgId, newText) },
         onDeleteMessage = { msgId -> chatViewModel.deleteMessage(msgId) },
+        onToggleReaction = { msg, emoji ->
+          chatViewModel.toggleReaction(msg, emoji, mySenderName)
+        },
         onMarkMessagesRead = { messageIds -> chatViewModel.markMessagesAsRead(messageIds) },
         onTypingInputChanged = { input -> viewModel.onMessageInputChanged(liveRoom.id, input) },
         onClearTyping = { viewModel.clearTypingStatus(liveRoom.id) },
+        onHeaderAvatarClick = {
+          profilePreviewTarget =
+            buildProfilePreviewTarget(
+              room = liveRoom,
+              currentUserId = viewModel.currentUserId,
+              profilesById = profilesById,
+              renamedRooms = renamedRooms,
+              isBanned = isRoomBanned,
+              isBlocked = isPeerBlocked,
+            )
+        },
         onStartVoiceCall = { peerId, peerName, peerAvatar, startWithVideo ->
           viewModel.startVoiceCall(peerId, peerName, peerAvatar, liveRoom.id, startWithVideo)
         },
@@ -423,6 +472,7 @@ fun HomeFeedScreen(
             session = callSession,
             currentUserId = viewModel.currentUserId,
             onExpand = { isCallMinimized = false },
+            onAccept = { viewModel.acceptVoiceCall(it) },
             onEnd = { viewModel.endVoiceCall(it) },
             modifier = Modifier.align(Alignment.TopCenter),
           )
@@ -445,6 +495,28 @@ fun HomeFeedScreen(
           )
         }
       }
+    }
+
+    profilePreviewTarget?.let { target ->
+      ProfilePreviewPopup(
+        target = target,
+        onDismiss = { profilePreviewTarget = null },
+        onExpandFullScreen = {
+          profilePreviewTarget = null
+          fullScreenPhotoTarget = target
+        },
+        onOpenChat = null,
+      )
+    }
+
+    fullScreenPhotoTarget?.let { target ->
+      FullScreenPhotoViewerDialog(
+        title = target.displayName,
+        username = target.username,
+        photoUrl = target.photoUrl ?: target.bannerUrl,
+        isBanned = target.isBanned,
+        onDismiss = { fullScreenPhotoTarget = null },
+      )
     }
 
     reportTarget?.let { target ->
@@ -553,36 +625,38 @@ fun HomeFeedScreen(
               }
 
               Row(verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                  IconButton(
-                    onClick = {
-                      selectedReportForModal = null
-                      showAdminModerationModal = true
-                    },
-                    modifier = Modifier.testTag("top_admin_moderation_button"),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Filled.AdminPanelSettings,
-                      contentDescription = "Admin Moderation Alerts",
-                      tint = Color.White,
-                    )
-                  }
-                  if (pendingModerationCount > 0) {
-                    Box(
-                      modifier =
-                        Modifier.align(Alignment.TopEnd)
-                          .padding(top = 4.dp, end = 4.dp)
-                          .clip(CircleShape)
-                          .background(Color(0xFFEF4444))
-                          .padding(horizontal = 5.dp, vertical = 1.dp),
-                      contentAlignment = Alignment.Center,
+                if (isAdmin) {
+                  Box {
+                    IconButton(
+                      onClick = {
+                        selectedReportForModal = null
+                        showAdminModerationModal = true
+                      },
+                      modifier = Modifier.testTag("top_admin_moderation_button"),
                     ) {
-                      Text(
-                        text = pendingModerationCount.toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
+                      Icon(
+                        imageVector = Icons.Filled.AdminPanelSettings,
+                        contentDescription = "Admin Moderation Alerts",
+                        tint = Color.White,
                       )
+                    }
+                    if (pendingModerationCount > 0) {
+                      Box(
+                        modifier =
+                          Modifier.align(Alignment.TopEnd)
+                            .padding(top = 4.dp, end = 4.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center,
+                      ) {
+                        Text(
+                          text = pendingModerationCount.toString(),
+                          style = MaterialTheme.typography.labelSmall,
+                          color = Color.White,
+                          fontWeight = FontWeight.Bold,
+                        )
+                      }
                     }
                   }
                 }
@@ -621,22 +695,24 @@ fun HomeFeedScreen(
                     expanded = showOverflowMenu,
                     onDismissRequest = { showOverflowMenu = false },
                   ) {
-                    DropdownMenuItem(
-                      text = {
-                        Text(
-                          if (pendingModerationCount > 0) {
-                            "Admin Moderation Alerts ($pendingModerationCount)"
-                          } else {
-                            "Admin Moderation Alerts"
-                          }
-                        )
-                      },
-                      onClick = {
-                        showOverflowMenu = false
-                        selectedReportForModal = null
-                        showAdminModerationModal = true
-                      },
-                    )
+                    if (isAdmin) {
+                      DropdownMenuItem(
+                        text = {
+                          Text(
+                            if (pendingModerationCount > 0) {
+                              "Admin Moderation Alerts ($pendingModerationCount)"
+                            } else {
+                              "Admin Moderation Alerts"
+                            }
+                          )
+                        },
+                        onClick = {
+                          showOverflowMenu = false
+                          selectedReportForModal = null
+                          showAdminModerationModal = true
+                        },
+                      )
+                    }
                     DropdownMenuItem(
                       text = { Text("Global Community") },
                       onClick = {
@@ -751,6 +827,8 @@ fun HomeFeedScreen(
                     currentUserId = viewModel.currentUserId,
                     profilesById = profilesById,
                     bannedIds = bannedIdsSet,
+                    blockedIds = blockedUserIds,
+                    renamedRooms = renamedRooms,
                     searchQuery = searchQuery,
                     isAdmin = isAdmin,
                     pendingModerationCount = pendingModerationCount,
@@ -761,10 +839,23 @@ fun HomeFeedScreen(
                       showAdminModerationModal = true
                     },
                     onOpenRoom = { viewModel.openRoom(it) },
+                    onRoomMenuClick = { selectedRoomForMenu = it },
+                    onAvatarPreview = { room ->
+                      val isBannedRoom = viewModel.isRoomOrPeerBanned(room)
+                      val isBlockedRoom = viewModel.isRoomOrPeerBlocked(room)
+                      profilePreviewTarget =
+                        buildProfilePreviewTarget(
+                          room = room,
+                          currentUserId = viewModel.currentUserId,
+                          profilesById = profilesById,
+                          renamedRooms = renamedRooms,
+                          isBanned = isBannedRoom,
+                          isBlocked = isBlockedRoom,
+                        )
+                    },
                     onAddStoryClick = { showStoryCreatorDialog = true },
                     onStoryClick = { story ->
                       viewingStoryId = story.id
-                      viewModel.incrementStoryView(story.id)
                     },
                     onRefresh = { viewModel.refreshData() },
                     isRefreshing = isActionBusy,
@@ -778,7 +869,6 @@ fun HomeFeedScreen(
                     onOpenNewStatus = { showStoryCreatorDialog = true },
                     onStoryClick = { story ->
                       viewingStoryId = story.id
-                      viewModel.incrementStoryView(story.id)
                     },
                     onDeleteStatus = { viewModel.deleteStatus(it) },
                   )
@@ -823,6 +913,7 @@ fun HomeFeedScreen(
                 profilesState = profilesState,
                 currentUserId = viewModel.currentUserId,
                 searchQuery = searchQuery,
+                bannedIds = bannedIdsSet,
                 onStartChat = { peer -> viewModel.startDirectChat(peer) },
                 onReportUser = { peer ->
                   reportTarget =
@@ -831,6 +922,27 @@ fun HomeFeedScreen(
                       displayName = peer.displayName,
                       username = peer.username,
                       roomId = null,
+                    )
+                },
+                onPreviewProfile = { peer ->
+                  val isBannedPeer = peer.banned || peer.userId in bannedIdsSet
+                  val isBlockedPeer = peer.userId in blockedUserIds
+                  profilePreviewTarget =
+                    ProfilePreviewTarget(
+                      userId = peer.userId,
+                      displayName = peer.displayName,
+                      username = peer.username,
+                      bio = peer.bio,
+                      photoUrl = peer.avatarUrl,
+                      bannerUrl = peer.bannerUrl,
+                      isVerified =
+                        AdminConfig.hasExclusiveBlueTick(
+                          verified = peer.verified,
+                          username = peer.username,
+                        ),
+                      isBanned = isBannedPeer,
+                      isBlocked = isBlockedPeer,
+                      isGroup = false,
                     )
                 },
               )
@@ -853,7 +965,6 @@ fun HomeFeedScreen(
                 onOpenActiveStory = {
                   myActiveStory?.let { story ->
                     viewingStoryId = story.id
-                    viewModel.incrementStoryView(story.id)
                   }
                 },
                 isDarkTheme = isDarkTheme,
@@ -870,6 +981,12 @@ fun HomeFeedScreen(
                   viewModel.updateSecuritySettings(fingerprint, passkey, appLock, pin, label)
                 },
                 onLockNow = { viewModel.lockAppNow() },
+                onAccountLogin = { username, password ->
+                  viewModel.loginWithAccountCredentials(username, password)
+                },
+                onChangeAccountPassword = { currentPassword, newPassword ->
+                  viewModel.changeAccountPassword(currentPassword, newPassword)
+                },
                 onSignOut = onSignOut,
               )
             }
@@ -921,7 +1038,7 @@ fun HomeFeedScreen(
     )
   }
 
-  if (showAdminModerationModal) {
+  if (isAdmin && showAdminModerationModal) {
     AdminModerationModal(
       currentUserId = viewModel.currentUserId,
       currentUserEmail = currentUserEmail,
@@ -967,6 +1084,7 @@ fun HomeFeedScreen(
         session = callSession,
         currentUserId = viewModel.currentUserId,
         onExpand = { isCallMinimized = false },
+        onAccept = { viewModel.acceptVoiceCall(it) },
         onEnd = { viewModel.endVoiceCall(it) },
       )
     } else {
@@ -990,9 +1108,9 @@ fun HomeFeedScreen(
   }
 
   val privateSettings = (privateSettingsState as? UiState.Success)?.data
-  if (privateSettings?.appLockEnabled == true && !isAppUnlockedThisSession) {
+  if (privateSettings?.appLockEnabled == true && !privateSettings.appLockPin.isNullOrBlank() && !isAppUnlockedThisSession) {
     AppLockOverlay(
-      expectedPin = privateSettings.appLockPin ?: "1234",
+      expectedPin = privateSettings.appLockPin,
       fingerprintEnabled = privateSettings.fingerprintLockEnabled,
       onUnlock = { viewModel.unlockAppSession() },
       onSignOut = onSignOut,
@@ -1027,6 +1145,91 @@ fun HomeFeedScreen(
       onDeleteStory = { id -> viewModel.deleteStatus(id) },
     )
   }
+
+  selectedRoomForMenu?.let { room ->
+    val (menuTitle, menuAvatar) =
+      resolveRoomDisplay(room, viewModel.currentUserId, profilesById, renamedRooms)
+    val isBannedRoom = viewModel.isRoomOrPeerBanned(room)
+    val isBlockedRoom = viewModel.isRoomOrPeerBlocked(room)
+    val blockTargetId = viewModel.blockTargetIdForRoom(room)
+    ChatItemCompactMenuDialog(
+      title = menuTitle,
+      avatarUrl = menuAvatar,
+      isGroup = room.type != ChatRoom.TYPE_DIRECT,
+      isBanned = isBannedRoom,
+      isBlocked = isBlockedRoom,
+      onDismiss = { selectedRoomForMenu = null },
+      onOpenChat = { viewModel.openRoom(room) },
+      onViewContact = {
+        profilePreviewTarget =
+          buildProfilePreviewTarget(
+            room = room,
+            currentUserId = viewModel.currentUserId,
+            profilesById = profilesById,
+            renamedRooms = renamedRooms,
+            isBanned = isBannedRoom,
+            isBlocked = isBlockedRoom,
+          )
+      },
+      onRename = { renamingRoom = room },
+      onToggleBlock = { viewModel.toggleBlockUser(blockTargetId, !isBlockedRoom) },
+      onDelete = { viewModel.deleteChat(room) },
+      onReport = {
+        val peerId = room.memberUids.firstOrNull { it != viewModel.currentUserId } ?: room.id
+        reportTarget =
+          ReportTarget(
+            userId = peerId,
+            displayName = menuTitle,
+            username = menuTitle,
+            roomId = room.id,
+          )
+      },
+      onPermanentlyDelete = { viewModel.permanentlyDeleteChat(room) },
+    )
+  }
+
+  renamingRoom?.let { room ->
+    val (currentTitle, _) =
+      resolveRoomDisplay(room, viewModel.currentUserId, profilesById, renamedRooms)
+    RenameChatDialog(
+      initialTitle = currentTitle,
+      onDismiss = { renamingRoom = null },
+      onConfirm = { newTitle -> viewModel.renameChat(room, newTitle) },
+    )
+  }
+
+  profilePreviewTarget?.let { target ->
+    val matchingRoom =
+      chatRoomsList.firstOrNull { room ->
+        room.id == target.userId ||
+          (room.type == ChatRoom.TYPE_DIRECT && target.userId in room.memberUids)
+      }
+    val matchingPeer = profilesById[target.userId]
+    ProfilePreviewPopup(
+      target = target,
+      onDismiss = { profilePreviewTarget = null },
+      onExpandFullScreen = {
+        profilePreviewTarget = null
+        fullScreenPhotoTarget = target
+      },
+      onOpenChat = {
+        when {
+          matchingRoom != null -> viewModel.openRoom(matchingRoom)
+          matchingPeer != null -> viewModel.startDirectChat(matchingPeer)
+        }
+      },
+    )
+  }
+
+  fullScreenPhotoTarget?.let { target ->
+    FullScreenPhotoViewerDialog(
+      title = target.displayName,
+      username = target.username,
+      photoUrl = target.photoUrl ?: target.bannerUrl,
+      isBanned = target.isBanned,
+      onDismiss = { fullScreenPhotoTarget = null },
+    )
+  }
 }
 
 @Composable
@@ -1037,6 +1240,8 @@ private fun RoomsFeedContent(
   currentUserId: String,
   profilesById: Map<String, PublicProfile>,
   bannedIds: Set<String> = emptySet(),
+  blockedIds: Set<String> = emptySet(),
+  renamedRooms: Map<String, String> = emptyMap(),
   searchQuery: String,
   isAdmin: Boolean,
   pendingModerationCount: Int,
@@ -1044,6 +1249,8 @@ private fun RoomsFeedContent(
   onOpenAdminAlertsChat: () -> Unit,
   onQuickActionReport: (ModerationReport) -> Unit,
   onOpenRoom: (ChatRoom) -> Unit,
+  onRoomMenuClick: (ChatRoom) -> Unit,
+  onAvatarPreview: (ChatRoom) -> Unit,
   onAddStoryClick: () -> Unit,
   onStoryClick: (StatusUpdate) -> Unit,
   onRefresh: () -> Unit = {},
@@ -1066,18 +1273,21 @@ private fun RoomsFeedContent(
             .filter { room ->
               if (searchQuery.isBlank()) true
               else {
-                val (title, _) = resolveRoomDisplay(room, currentUserId, profilesById)
+                val (title, _) = resolveRoomDisplay(room, currentUserId, profilesById, renamedRooms)
                 title.contains(searchQuery, ignoreCase = true) ||
                   (room.lastMessageText?.contains(searchQuery, ignoreCase = true) == true)
               }
             }
 
         val showAdminAlertsCard =
-          selectedTab == FeedFilterTab.CHATS &&
+          isAdmin &&
+            selectedTab == FeedFilterTab.CHATS &&
             (searchQuery.isBlank() ||
               "Admin Moderation Alerts".contains(searchQuery, ignoreCase = true))
 
-        if (filteredRooms.isEmpty() && !showAdminAlertsCard) {
+        val showStoriesStrip = selectedTab == FeedFilterTab.CHATS && searchQuery.isBlank()
+
+        if (filteredRooms.isEmpty() && !showAdminAlertsCard && !showStoriesStrip) {
           EmptyFeedState(
             title = stringResource(R.string.empty_chats_title),
             subtitle = "Tap the blue pencil button to add someone by @username or tap + to post a story",
@@ -1089,6 +1299,15 @@ private fun RoomsFeedContent(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat_rooms_list"),
           ) {
+            if (showStoriesStrip) {
+              item(key = "stories_strip_header") {
+                StoriesStrip(
+                  stories = stories,
+                  onAddStoryClick = onAddStoryClick,
+                  onStoryClick = onStoryClick,
+                )
+              }
+            }
             item(key = "pull_to_refresh_header") {
               Surface(
                 onClick = onRefresh,
@@ -1130,7 +1349,7 @@ private fun RoomsFeedContent(
 
             items(filteredRooms, key = { it.id }) { room ->
               val (displayTitle, displayAvatar) =
-                resolveRoomDisplay(room, currentUserId, profilesById)
+                resolveRoomDisplay(room, currentUserId, profilesById, renamedRooms)
               val otherUid =
                 if (room.type == ChatRoom.TYPE_DIRECT) {
                   room.memberUids.firstOrNull { it != currentUserId }
@@ -1144,6 +1363,8 @@ private fun RoomsFeedContent(
                     (peerProfile?.banned == true || (otherUid != null && otherUid in bannedIds))) ||
                   (room.type == ChatRoom.TYPE_GROUP &&
                     (profilesById[room.createdBy]?.banned == true || room.createdBy in bannedIds))
+              val isBlocked =
+                (otherUid != null && otherUid in blockedIds) || room.id in blockedIds
               val isPeerVerified =
                 room.type == ChatRoom.TYPE_DIRECT &&
                   peerProfile != null &&
@@ -1158,6 +1379,7 @@ private fun RoomsFeedContent(
               val badge =
                 when {
                   isRoomBanned -> "Banned"
+                  isBlocked -> "Blocked"
                   room.type == ChatRoom.TYPE_GLOBAL -> "Live"
                   room.type == ChatRoom.TYPE_GROUP -> "${room.memberUids.size}"
                   else -> null
@@ -1172,9 +1394,11 @@ private fun RoomsFeedContent(
                 isGroup = room.type != ChatRoom.TYPE_DIRECT,
                 isVerified = isPeerVerified,
                 isBanned = isRoomBanned,
+                isBlocked = isBlocked,
                 hasActiveStory = otherUid != null && stories.any { it.userId == otherUid },
                 badgeText = badge,
-                onClick = { onOpenRoom(room) },
+                onClick = { onRoomMenuClick(room) },
+                onAvatarClick = { onAvatarPreview(room) },
                 modifier = Modifier.testTag("room_card_${room.id}"),
               )
             }
@@ -1278,15 +1502,66 @@ private fun resolveRoomDisplay(
   room: ChatRoom,
   currentUserId: String,
   profilesById: Map<String, PublicProfile>,
+  renamedRooms: Map<String, String> = emptyMap(),
 ): Pair<String, String?> {
+  val customTitle = renamedRooms[room.id]?.takeIf { it.isNotBlank() }
   if (room.type == ChatRoom.TYPE_DIRECT) {
     val otherUid = room.memberUids.firstOrNull { it != currentUserId }
     val peer = otherUid?.let { profilesById[it] }
     if (peer != null) {
-      return peer.displayName to peer.avatarUrl
+      return (customTitle ?: peer.displayName) to peer.avatarUrl
     }
   }
-  return room.title to room.avatarUrl
+  return (customTitle ?: room.title) to room.avatarUrl
+}
+
+private fun buildProfilePreviewTarget(
+  room: ChatRoom,
+  currentUserId: String,
+  profilesById: Map<String, PublicProfile>,
+  renamedRooms: Map<String, String>,
+  isBanned: Boolean,
+  isBlocked: Boolean,
+): ProfilePreviewTarget {
+  val (resolvedTitle, resolvedAvatar) =
+    resolveRoomDisplay(room, currentUserId, profilesById, renamedRooms)
+  return if (room.type == ChatRoom.TYPE_DIRECT) {
+    val otherUid = room.memberUids.firstOrNull { it != currentUserId } ?: room.id
+    val peer = profilesById[otherUid]
+    val isVerified =
+      peer != null &&
+        AdminConfig.hasExclusiveBlueTick(
+          verified = peer.verified,
+          username = peer.username,
+        )
+    ProfilePreviewTarget(
+      userId = otherUid,
+      displayName = resolvedTitle,
+      username = peer?.username,
+      bio = peer?.bio,
+      photoUrl = resolvedAvatar ?: peer?.avatarUrl,
+      bannerUrl = peer?.bannerUrl,
+      isVerified = isVerified,
+      isBanned = isBanned,
+      isBlocked = isBlocked,
+      isGroup = false,
+    )
+  } else {
+    ProfilePreviewTarget(
+      userId = room.id,
+      displayName = resolvedTitle,
+      username = null,
+      bio =
+        if (room.type == ChatRoom.TYPE_GLOBAL) "Global public community"
+        else "${room.memberUids.size} members",
+      photoUrl = resolvedAvatar,
+      bannerUrl = null,
+      isVerified = false,
+      isBanned = isBanned,
+      isBlocked = isBlocked,
+      isGroup = true,
+    )
+  }
 }
 
 @Composable
@@ -1294,13 +1569,19 @@ private fun MinimizedCallBanner(
   session: VoiceCallSession,
   currentUserId: String,
   onExpand: () -> Unit,
+  onAccept: (String) -> Unit,
   onEnd: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val peerName = if (session.callerUid == currentUserId) session.calleeName else session.callerName
+  val isCaller = session.callerUid == currentUserId
+  val isIncomingRinging = !isCaller && session.status == VoiceCallSession.STATUS_RINGING
+  val peerName = if (isCaller) session.calleeName else session.callerName
   val statusLabel =
-    if (session.status == VoiceCallSession.STATUS_CONNECTED) "Connected • Tap to return"
-    else "Calling • Tap to return"
+    when {
+      isIncomingRinging -> "Incoming call • Tap to open"
+      session.status == VoiceCallSession.STATUS_CONNECTED -> "Connected • Tap to return"
+      else -> "Calling • Tap to return"
+    }
 
   Surface(
     color = Color(0xFF00A884),
@@ -1346,16 +1627,34 @@ private fun MinimizedCallBanner(
           )
         }
       }
-      IconButton(
-        onClick = { onEnd(session.id) },
-        modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFFE53935)),
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Icon(
-          imageVector = Icons.Filled.CallEnd,
-          contentDescription = "End Call",
-          tint = Color.White,
-          modifier = Modifier.size(18.dp),
-        )
+        if (isIncomingRinging) {
+          IconButton(
+            onClick = { onAccept(session.id) },
+            modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF16A34A)),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Call,
+              contentDescription = "Answer Call",
+              tint = Color.White,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+        IconButton(
+          onClick = { onEnd(session.id) },
+          modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFFE53935)),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.CallEnd,
+            contentDescription = "End Call",
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+          )
+        }
       }
     }
   }

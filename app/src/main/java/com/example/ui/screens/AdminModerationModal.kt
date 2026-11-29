@@ -111,6 +111,44 @@ fun AdminModerationModal(
     onDismissRequest = onDismiss,
     properties = DialogProperties(usePlatformDefaultWidth = false),
   ) {
+    if (!AdminConfig.isAdminEmail(currentUserEmail)) {
+      Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = Color.White,
+        shadowElevation = 16.dp,
+        modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = 420.dp),
+      ) {
+        Column(
+          modifier = Modifier.padding(24.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Shield,
+            contentDescription = null,
+            tint = Color(0xFFDC2626),
+            modifier = Modifier.size(40.dp),
+          )
+          Text(
+            text = "Admin Access Restricted",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = DeepPlum,
+          )
+          Text(
+            text = "Only the authorized admin account can access moderation alerts and ban controls.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MutedSlate,
+            textAlign = TextAlign.Center,
+          )
+          Button(onClick = onDismiss) {
+            Text("Close")
+          }
+        }
+      }
+      return@Dialog
+    }
+
     val profilesById = remember(profiles) { profiles.associateBy { it.userId } }
     val reports = (reportsState as? UiState.Success)?.data.orEmpty()
     val pendingCount = reports.count { it.status == ModerationReport.STATUS_PENDING }
@@ -249,9 +287,7 @@ fun AdminModerationModal(
                     }
                   }
                   Text(
-                    text =
-                      currentUserEmail?.takeIf { it.isNotBlank() }?.let { "Account: $it" }
-                        ?: "Live account & strict ID ban sync",
+                    text = "${AdminConfig.ADMIN_IDENTIFIER} • ${currentUserEmail ?: AdminConfig.ADMIN_EMAIL}",
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White.copy(alpha = 0.88f),
                     maxLines = 1,
@@ -1421,6 +1457,27 @@ fun AdminAlertsChatScreen(
 
   var selectedAlert by remember { mutableStateOf<ModerationReport?>(null) }
   val isSoleAdmin = AdminConfig.isAdminEmail(currentUserEmail)
+  if (!isSoleAdmin) {
+    Box(
+      modifier = modifier.fillMaxSize().background(Color(0xFFF1F5FE)),
+      contentAlignment = Alignment.Center,
+    ) {
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.padding(24.dp),
+      ) {
+        Text(
+          text = "Admin Access Restricted",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.Bold,
+          color = DeepPlum,
+        )
+        Button(onClick = onBack) { Text("Back") }
+      }
+    }
+    return
+  }
 
   Column(
     modifier = modifier.fillMaxSize().background(Color(0xFFF1F5FE)).testTag("admin_alerts_chat_screen")

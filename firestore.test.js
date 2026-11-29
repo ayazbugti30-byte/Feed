@@ -334,34 +334,69 @@ test("ChatRoom & ChatMessage full CRUD: create, read, sender update, sender dele
   );
 });
 
-test("StatusUpdate story viewCount increment & CallLog ownership rules", async () => {
+test("StatusUpdate unique story viewCount & CallLog ownership rules", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
 
   await assertSucceeds(
     aliceDb.collection("statuses").doc("status_1").set({
       userId: ALICE_UID,
       authorName: "Alice",
-      caption: "Building Chat Feed Blue Edition!",
+      caption: "Building Chat Feed!",
       moodTag: "Excited",
       mediaType: "NONE",
       cropZoom: 1.0,
       viewCount: 0,
+      viewedBy: [],
       visibility: "PUBLIC",
       createdAt: pastTime(),
     })
   );
 
-  // Bob can increment viewCount by +1, cannot modify caption
+  // Story owner cannot inflate their own views
+  await assertFails(
+    aliceDb.collection("statuses").doc("status_1").update({
+      viewedBy: [ALICE_UID],
+      viewCount: 1,
+    })
+  );
+
+  // Bob's 1st unique view succeeds
   await assertSucceeds(
     bobDb.collection("statuses").doc("status_1").update({
+      viewedBy: [BOB_UID],
       viewCount: 1,
+    })
+  );
+
+  // Bob's repeat view fails (cannot re-add or inflate viewCount)
+  await assertFails(
+    bobDb.collection("statuses").doc("status_1").update({
+      viewedBy: [BOB_UID],
+      viewCount: 2,
     })
   );
   await assertFails(
     bobDb.collection("statuses").doc("status_1").update({
-      caption: "Hijacked",
+      viewedBy: [BOB_UID, "fake_uid"],
       viewCount: 2,
+    })
+  );
+
+  // Charlie's 1st unique view succeeds with count 2
+  await assertSucceeds(
+    charlieDb.collection("statuses").doc("status_1").update({
+      viewedBy: [BOB_UID, CHARLIE_UID],
+      viewCount: 2,
+    })
+  );
+
+  // Cannot modify caption alongside view update
+  await assertFails(
+    bobDb.collection("statuses").doc("status_1").update({
+      caption: "Hijacked",
+      viewCount: 3,
     })
   );
 
@@ -395,17 +430,17 @@ test("StatusUpdate story viewCount increment & CallLog ownership rules", async (
   );
 });
 
-test("Equal-access Admin moderation, report workflow, and Ban/Recover rules", async () => {
-  const ADMIN_UID = "admin_mod";
+test("Strict Admin-only moderation (ayazbugti100@gmail.com), report workflow, and Ban/Recover rules", async () => {
+  const ADMIN_UID = "admin_ayaz_100";
   const adminDb = testEnv
     .authenticatedContext(ADMIN_UID, {
-      email: "moderator@example.com",
+      email: "ayazbugti100@gmail.com",
       email_verified: true,
     })
     .firestore();
   const aliceDb = testEnv
     .authenticatedContext(ALICE_UID, {
-      email: "alice@example.com",
+      email: "ayazbugti30@gmail.com",
       email_verified: true,
     })
     .firestore();
@@ -415,16 +450,45 @@ test("Equal-access Admin moderation, report workflow, and Ban/Recover rules", as
       email_verified: true,
     })
     .firestore();
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
   const now = pastTime();
 
-  // Any signed-in user has equal feature access for verified badge and profile setup
+  // Authorized admin ayazbugti100@gmail.com can set verified=true and handle ayaz_bugti
   await assertSucceeds(
     adminDb.collection("public_profiles").doc(ADMIN_UID).set({
       userId: ADMIN_UID,
-      displayName: "Moderator",
-      username: "moderator",
+      displayName: "Ayaz Bugti",
+      username: "ayaz_bugti",
       verified: true,
+      banned: false,
+      online: true,
+      discoverable: true,
+      lastSeenAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Non-admin user (e.g. ayazbugti30@gmail.com) CANNOT claim verified=true or reserved @ayaz_bugti handle
+  await assertFails(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      username: "alice_chat",
+      verified: true,
+      banned: false,
+      online: true,
+      discoverable: true,
+      lastSeenAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      username: "ayaz_bugti",
+      verified: false,
       banned: false,
       online: true,
       discoverable: true,
@@ -439,7 +503,7 @@ test("Equal-access Admin moderation, report workflow, and Ban/Recover rules", as
       userId: ALICE_UID,
       displayName: "Alice",
       username: "alice_chat",
-      verified: true,
+      verified: false,
       banned: false,
       online: true,
       discoverable: true,
@@ -455,7 +519,7 @@ test("Equal-access Admin moderation, report workflow, and Ban/Recover rules", as
       userId: BOB_UID,
       displayName: "Bob",
       username: "bob_chat",
-      verified: true,
+      verified: false,
       banned: true,
       online: true,
       discoverable: true,
@@ -465,7 +529,7 @@ test("Equal-access Admin moderation, report workflow, and Ban/Recover rules", as
     })
   );
 
-  // Bob submits a report; unauthenticated users cannot read reports, signed-in moderators can
+  // Bob submits a report; ONLY ayazbugti100@gmail.com can list/read/moderate reports
   await assertSucceeds(
     bobDb.collection("reports").doc("rep_1").set({
       reporterUid: BOB_UID,
@@ -480,16 +544,26 @@ test("Equal-access Admin moderation, report workflow, and Ban/Recover rules", as
     })
   );
 
-  await assertFails(unauthDb.collection("reports").get());
+  await assertFails(aliceDb.collection("reports").get());
+  await assertFails(bobDb.collection("reports").get());
   await assertSucceeds(adminDb.collection("reports").get());
 
-  // Unauthenticated cannot ban; moderator can Ban Alice and Alice cannot self-unban
+  // Non-admin (ayazbugti30@gmail.com) CANNOT ban Alice or ignore reports
   await assertFails(
-    unauthDb.collection("public_profiles").doc(ALICE_UID).update({
+    aliceDb.collection("public_profiles").doc(ALICE_UID).update({
       banned: true,
       updatedAt: new Date(Date.now() - 300),
     })
   );
+  await assertFails(
+    bobDb.collection("reports").doc("rep_1").update({
+      status: "IGNORED",
+      reviewedByEmail: "bob@example.com",
+      updatedAt: new Date(Date.now() - 280),
+    })
+  );
+
+  // Authorized admin bans Alice and updates report
   await assertSucceeds(
     adminDb.collection("public_profiles").doc(ALICE_UID).update({
       banned: true,
@@ -499,7 +573,7 @@ test("Equal-access Admin moderation, report workflow, and Ban/Recover rules", as
   await assertSucceeds(
     adminDb.collection("reports").doc("rep_1").update({
       status: "BANNED",
-      reviewedByEmail: "moderator@example.com",
+      reviewedByEmail: "ayazbugti100@gmail.com",
       updatedAt: new Date(Date.now() - 200),
     })
   );
@@ -544,7 +618,7 @@ test("Equal-access Admin moderation, report workflow, and Ban/Recover rules", as
       })
   );
 
-  // Moderator recovers Alice
+  // Authorized admin recovers Alice
   await assertSucceeds(
     adminDb.collection("public_profiles").doc(ALICE_UID).update({
       banned: false,
@@ -554,7 +628,7 @@ test("Equal-access Admin moderation, report workflow, and Ban/Recover rules", as
   await assertSucceeds(
     adminDb.collection("reports").doc("rep_1").update({
       status: "RECOVERED",
-      reviewedByEmail: "moderator@example.com",
+      reviewedByEmail: "ayazbugti100@gmail.com",
       updatedAt: new Date(Date.now() - 50),
     })
   );
@@ -854,17 +928,40 @@ test("Real-time typingUsers indicator updates: participant-scoped allow and spoo
 });
 
 test("Strict ID bans via banned_users block chats, rooms, and stories until recovered", async () => {
-  const ADMIN_UID = "admin_mod";
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ADMIN_UID = "admin_ayaz_100";
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: "ayazbugti100@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, {
+      email: "ayazbugti30@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const bobDb = testEnv
+    .authenticatedContext(BOB_UID, {
+      email: "bob@example.com",
+      email_verified: true,
+    })
+    .firestore();
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const now = pastTime();
 
-  // Unauthenticated cannot read or write banned_users
+  // Unauthenticated and non-admin users cannot write banned_users
   await assertFails(unauthDb.collection("banned_users").get());
   await assertFails(
     unauthDb.collection("banned_users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      bannedAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("banned_users").doc(ALICE_UID).set({
       userId: ALICE_UID,
       displayName: "Alice",
       bannedAt: now,
@@ -876,7 +973,7 @@ test("Strict ID bans via banned_users block chats, rooms, and stories until reco
   await assertFails(
     adminDb.collection("banned_users").doc(ADMIN_UID).set({
       userId: ADMIN_UID,
-      displayName: "Admin",
+      displayName: "Ayaz Bugti",
       reason: "Self ban",
       bannedAt: now,
       updatedAt: now,
@@ -890,7 +987,7 @@ test("Strict ID bans via banned_users block chats, rooms, and stories until reco
       displayName: "Alice",
       username: "alice_chat",
       reason: "Strict ID ban policy",
-      bannedBy: "admin@example.com",
+      bannedBy: "ayazbugti100@gmail.com",
       bannedAt: now,
       updatedAt: now,
     })
@@ -951,3 +1048,497 @@ test("Strict ID bans via banned_users block chats, rooms, and stories until reco
     })
   );
 });
+
+test("MessageReaction subcollection under chat_rooms/{roomId}/messages/{messageId}/reactions", async () => {
+  const ADMIN_UID = "admin_ayaz_100";
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: "ayazbugti100@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = pastTime();
+  const roomId = "dm_alice_bob";
+  const msgId = "msg_react_1";
+
+  await assertSucceeds(
+    aliceDb.collection("chat_rooms").doc(roomId).set({
+      type: "DIRECT",
+      title: "Bob",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      visibility: "PRIVATE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("chat_rooms")
+      .doc(roomId)
+      .collection("messages")
+      .doc(msgId)
+      .set({
+        roomId,
+        senderId: ALICE_UID,
+        senderName: "Alice",
+        text: "React to this message!",
+        messageType: "TEXT",
+        edited: false,
+        roomVisibility: "PRIVATE",
+        memberUids: [ALICE_UID, BOB_UID],
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // Bob creates a reaction under reactions/{BOB_UID}
+  const bobReactionRef = bobDb
+    .collection("chat_rooms")
+    .doc(roomId)
+    .collection("messages")
+    .doc(msgId)
+    .collection("reactions")
+    .doc(BOB_UID);
+
+  await assertSucceeds(
+    bobReactionRef.set({
+      messageId: msgId,
+      roomId,
+      userId: BOB_UID,
+      userName: "Bob",
+      emoji: "❤️",
+      roomVisibility: "PRIVATE",
+      memberUids: [ALICE_UID, BOB_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice can list member-scoped reactions; outsider Charlie cannot
+  await assertSucceeds(
+    aliceDb
+      .collection("chat_rooms")
+      .doc(roomId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("reactions")
+      .where("memberUids", "array-contains", ALICE_UID)
+      .get()
+  );
+  await assertFails(
+    charlieDb
+      .collection("chat_rooms")
+      .doc(roomId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("reactions")
+      .get()
+  );
+  await assertFails(
+    charlieDb
+      .collection("chat_rooms")
+      .doc(roomId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("reactions")
+      .where("memberUids", "array-contains", ALICE_UID)
+      .get()
+  );
+  await assertFails(
+    charlieDb
+      .collection("chat_rooms")
+      .doc(roomId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("reactions")
+      .doc(BOB_UID)
+      .get()
+  );
+  await assertFails(
+    charlieDb
+      .collection("chat_rooms")
+      .doc(roomId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("reactions")
+      .doc(CHARLIE_UID)
+      .set({
+        messageId: msgId,
+        roomId,
+        userId: CHARLIE_UID,
+        userName: "Charlie",
+        emoji: "😂",
+        roomVisibility: "PRIVATE",
+        memberUids: [ALICE_UID, BOB_UID],
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // Alice cannot modify Bob's reaction doc
+  await assertFails(
+    aliceDb
+      .collection("chat_rooms")
+      .doc(roomId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("reactions")
+      .doc(BOB_UID)
+      .update({
+        emoji: "👍",
+        updatedAt: new Date(Date.now() - 200),
+      })
+  );
+
+  // Bob updates his emoji reaction
+  await assertSucceeds(
+    bobReactionRef.update({
+      emoji: "🔥",
+      userName: "Bob",
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+
+  // Banned Alice cannot create a new reaction
+  await assertSucceeds(
+    adminDb.collection("banned_users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      reason: "Test reaction ban",
+      bannedBy: "ayazbugti100@gmail.com",
+      bannedAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb
+      .collection("chat_rooms")
+      .doc(roomId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("reactions")
+      .doc(ALICE_UID)
+      .set({
+        messageId: msgId,
+        roomId,
+        userId: ALICE_UID,
+        userName: "Alice",
+        emoji: "😂",
+        roomVisibility: "PRIVATE",
+        memberUids: [ALICE_UID, BOB_UID],
+        createdAt: pastTime(),
+        updatedAt: pastTime(),
+      })
+  );
+  await assertSucceeds(adminDb.collection("banned_users").doc(ALICE_UID).delete());
+
+  // Unbanned Alice reacts and Bob removes his own reaction
+  await assertSucceeds(
+    aliceDb
+      .collection("chat_rooms")
+      .doc(roomId)
+      .collection("messages")
+      .doc(msgId)
+      .collection("reactions")
+      .doc(ALICE_UID)
+      .set({
+        messageId: msgId,
+        roomId,
+        userId: ALICE_UID,
+        userName: "Alice",
+        emoji: "😂",
+        roomVisibility: "PRIVATE",
+        memberUids: [ALICE_UID, BOB_UID],
+        createdAt: pastTime(),
+        updatedAt: pastTime(),
+      })
+  );
+  await assertSucceeds(bobReactionRef.delete());
+});
+
+test("UserPrivate deletedRoomIds, blockedUserIds, and renamedRooms persistence + isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = pastTime();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      notificationsEnabled: true,
+      cameraPermissionEnabled: false,
+      micPermissionEnabled: false,
+      deletedRoomIds: ["old_room_1"],
+      blockedUserIds: [CHARLIE_UID],
+      renamedRooms: { dm_alice_bob: "Best Friend Bob" },
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      deletedRoomIds: ["old_room_1", "old_room_2"],
+      blockedUserIds: [],
+      renamedRooms: { dm_alice_bob: "Bob Official" },
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      deletedRoomIds: [],
+      updatedAt: pastTime(),
+    })
+  );
+});
+
+test("VoiceCallSession callee answer, mute/speaker toggle, and end lifecycle", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = pastTime();
+
+  const callId = "call_lifecycle_1";
+  await assertSucceeds(
+    aliceDb.collection("voice_calls").doc(callId).set({
+      callerUid: ALICE_UID,
+      callerName: "Alice",
+      calleeUid: BOB_UID,
+      calleeName: "Bob",
+      roomId: "dm_alice_bob",
+      status: "RINGING",
+      callerMuted: false,
+      calleeMuted: false,
+      speakerOn: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Callee queries incoming calls matching calleeUid or callerUid
+  await assertSucceeds(
+    bobDb.collection("voice_calls").where("calleeUid", "==", BOB_UID).get()
+  );
+
+  // Callee answers call -> CONNECTED
+  await assertSucceeds(
+    bobDb.collection("voice_calls").doc(callId).update({
+      status: "CONNECTED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Callee toggles mute & speaker
+  await assertSucceeds(
+    bobDb.collection("voice_calls").doc(callId).update({
+      calleeMuted: true,
+      speakerOn: true,
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+
+  // Either participant ends call -> ENDED
+  await assertSucceeds(
+    aliceDb.collection("voice_calls").doc(callId).update({
+      status: "ENDED",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+
+test("VoiceCallSession seenByCallee can only be set by callee, and CallLog seen flag updates cleanly", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = pastTime();
+  const callId = "call_seen_test_1";
+
+  // Caller cannot set seenByCallee = true on create
+  await assertFails(
+    aliceDb.collection("voice_calls").doc("call_bad_seen").set({
+      callerUid: ALICE_UID,
+      callerName: "Alice",
+      calleeUid: BOB_UID,
+      calleeName: "Bob",
+      roomId: "dm_alice_bob",
+      status: "RINGING",
+      callerMuted: false,
+      calleeMuted: false,
+      speakerOn: false,
+      seenByCallee: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Caller starts ringing call with seenByCallee = false
+  await assertSucceeds(
+    aliceDb.collection("voice_calls").doc(callId).set({
+      callerUid: ALICE_UID,
+      callerName: "Alice",
+      calleeUid: BOB_UID,
+      calleeName: "Bob",
+      roomId: "dm_alice_bob",
+      status: "RINGING",
+      callerMuted: false,
+      calleeMuted: false,
+      speakerOn: false,
+      seenByCallee: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Caller cannot forge seenByCallee = true
+  await assertFails(
+    aliceDb.collection("voice_calls").doc(callId).update({
+      seenByCallee: true,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Callee sets seenByCallee = true upon receiving/answering call
+  await assertSucceeds(
+    bobDb.collection("voice_calls").doc(callId).update({
+      seenByCallee: true,
+      status: "CONNECTED",
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+
+  // Caller creates CallLog with seen = false, then updates to seen = true after callee sees call
+  const logRef = aliceDb.collection("users").doc(ALICE_UID).collection("call_logs").doc("log_1");
+  await assertSucceeds(
+    logRef.set({
+      userId: ALICE_UID,
+      peerId: BOB_UID,
+      peerName: "Bob",
+      callType: "VOICE",
+      direction: "OUTGOING",
+      durationSeconds: 0,
+      seen: false,
+      voiceCallId: callId,
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    logRef.update({
+      seen: true,
+      durationSeconds: 12,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("call_logs").doc("log_1").update({
+      seen: true,
+    })
+  );
+});
+
+test("Multi-Gmail account_credentials: creation, recovery across Gmail UIDs, and scraping block", async () => {
+  const gmail1Db = testEnv.authenticatedContext(ALICE_UID, {
+    email: "ayazbugti30@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const gmail2Db = testEnv.authenticatedContext(BOB_UID, {
+    email: "user.other@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const attackerDb = testEnv.authenticatedContext(CHARLIE_UID, {
+    email: "attacker@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const now = pastTime();
+  const credId = "8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92";
+
+  // Account creation under Gmail #1
+  await assertSucceeds(
+    gmail1Db.collection("account_credentials").doc(credId).set({
+      username: "ayaz_user_30",
+      ownerUid: ALICE_UID,
+      displayName: "Ayaz User 30",
+      dateOfBirth: "1999-05-10",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // List queries are denied to prevent credential enumeration/scraping
+  await assertFails(attackerDb.collection("account_credentials").get());
+
+  // Cannot tamper with displayName from a non-owner account
+  await assertFails(
+    attackerDb.collection("account_credentials").doc(credId).update({
+      ownerUid: CHARLIE_UID,
+      displayName: "Hijacked",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Reserved admin handle cannot be claimed by non-admin
+  await assertFails(
+    attackerDb.collection("account_credentials").doc("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").set({
+      username: "ayaz_bugti",
+      ownerUid: CHARLIE_UID,
+      displayName: "Fake Admin",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // User logging in from Gmail #2 with verified credential ID recovers ownership
+  await assertSucceeds(
+    gmail2Db.collection("account_credentials").doc(credId).update({
+      ownerUid: BOB_UID,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+
+test("Direct chat room & messages can be permanently deleted by either participant, but never by outsider", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = pastTime();
+  const roomId = "dm_perm_del_1";
+
+  await assertSucceeds(
+    aliceDb.collection("chat_rooms").doc(roomId).set({
+      type: "DIRECT",
+      title: "Bob",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      visibility: "PRIVATE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("chat_rooms").doc(roomId).collection("messages").doc("m1").set({
+      roomId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Hello permanent delete",
+      messageType: "TEXT",
+      edited: false,
+      readBy: [ALICE_UID],
+      roomVisibility: "PRIVATE",
+      memberUids: [ALICE_UID, BOB_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Outsider Charlie cannot delete messages or room
+  await assertFails(charlieDb.collection("chat_rooms").doc(roomId).collection("messages").doc("m1").delete());
+  await assertFails(charlieDb.collection("chat_rooms").doc(roomId).delete());
+
+  // Participant Bob (even though not createdBy) can permanently delete DM message and DM room
+  await assertSucceeds(bobDb.collection("chat_rooms").doc(roomId).collection("messages").doc("m1").delete());
+  await assertSucceeds(bobDb.collection("chat_rooms").doc(roomId).delete());
+});
+
+

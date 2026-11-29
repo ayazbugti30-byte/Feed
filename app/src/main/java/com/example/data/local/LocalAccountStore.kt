@@ -28,6 +28,7 @@ data class LocalUsernameAccount(
   val fingerprintEnabled: Boolean = false,
   val passkeyEnabled: Boolean = false,
   val appLockEnabled: Boolean = false,
+  val appLockPin: String? = null,
 ) {
   fun toPublicProfile(): PublicProfile =
     PublicProfile(
@@ -53,7 +54,7 @@ data class LocalUsernameAccount(
       fingerprintLockEnabled = fingerprintEnabled,
       passkeyEnabled = passkeyEnabled,
       appLockEnabled = appLockEnabled,
-      appLockPin = password,
+      appLockPin = appLockPin,
     )
 
   fun toPendingOnboarding(): PendingOnboardingProfile =
@@ -116,7 +117,8 @@ class LocalAccountStore(context: Context) {
         bannerUrl = existing?.bannerUrl,
         fingerprintEnabled = existing?.fingerprintEnabled ?: false,
         passkeyEnabled = existing?.passkeyEnabled ?: false,
-        appLockEnabled = if (cleanPassword != null) true else existing?.appLockEnabled ?: false,
+        appLockEnabled = existing?.appLockEnabled ?: false,
+        appLockPin = existing?.appLockPin,
       )
     saveAccount(account, makeActive = true)
     return Result.success(account)
@@ -226,19 +228,37 @@ class LocalAccountStore(context: Context) {
     fingerprintEnabled: Boolean,
     passkeyEnabled: Boolean,
     appLockEnabled: Boolean,
-    password: String?,
+    appLockPin: String?,
   ): LocalUsernameAccount? {
     val current = _activeAccount.value ?: return null
-    val cleanPwd = password?.trim()?.take(32)?.takeIf { it.length >= 4 } ?: current.password
+    val cleanPin = appLockPin?.trim()?.take(32)?.takeIf { it.length >= 4 } ?: current.appLockPin
     val updated =
       current.copy(
         fingerprintEnabled = fingerprintEnabled,
         passkeyEnabled = passkeyEnabled,
-        appLockEnabled = appLockEnabled,
-        password = cleanPwd,
+        appLockEnabled = appLockEnabled && !cleanPin.isNullOrBlank(),
+        appLockPin = cleanPin,
       )
     saveAccount(updated, makeActive = true)
     return updated
+  }
+
+  fun changePassword(currentPassword: String?, newPassword: String): Result<LocalUsernameAccount> {
+    val current =
+      _activeAccount.value
+        ?: return Result.failure(IllegalStateException("No active account session."))
+    val cleanNew = newPassword.trim().take(32)
+    if (cleanNew.length < 4) {
+      return Result.failure(IllegalArgumentException("New password must be 4 to 32 characters."))
+    }
+    if (!current.password.isNullOrBlank()) {
+      if (currentPassword?.trim() != current.password) {
+        return Result.failure(IllegalArgumentException("Current password is incorrect."))
+      }
+    }
+    val updated = current.copy(password = cleanNew)
+    saveAccount(updated, makeActive = true)
+    return Result.success(updated)
   }
 
   fun addMessage(
@@ -363,11 +383,12 @@ class LocalAccountStore(context: Context) {
         fingerprintEnabled = json.optBoolean("fingerprintEnabled", false),
         passkeyEnabled = json.optBoolean("passkeyEnabled", false),
         appLockEnabled = json.optBoolean("appLockEnabled", false),
+        appLockPin = json.optString("appLockPin").takeIf { it.isNotBlank() },
       )
     }.getOrNull()
   }
 
-  private fun saveAccount(account: LocalUsernameAccount, makeActive: Boolean) {
+  fun saveAccount(account: LocalUsernameAccount, makeActive: Boolean = true) {
     val json =
       JSONObject()
         .put("userId", account.userId)
@@ -381,6 +402,7 @@ class LocalAccountStore(context: Context) {
         .put("fingerprintEnabled", account.fingerprintEnabled)
         .put("passkeyEnabled", account.passkeyEnabled)
         .put("appLockEnabled", account.appLockEnabled)
+        .put("appLockPin", account.appLockPin.orEmpty())
 
     val editor = prefs.edit().putString("$KEY_ACCOUNT_PREFIX${account.username}", json.toString())
     if (makeActive) {

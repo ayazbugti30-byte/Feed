@@ -2,6 +2,7 @@ package com.example.data.firebase
 
 import android.content.Context
 import com.example.R
+import com.example.data.model.AccountCredentialRecord
 import com.example.data.model.AdminConfig
 import com.example.data.model.BannedUserRecord
 import com.example.data.model.CallLog
@@ -51,6 +52,12 @@ class ChatRepository(
   private fun sanitizeIdSegment(raw: String): String =
     Companion.sanitizeIdSegment(raw)
 
+  private fun sha256Hex(input: String): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    val bytes = digest.digest(input.toByteArray(Charsets.UTF_8))
+    return bytes.joinToString("") { "%02x".format(it) }
+  }
+
   suspend fun ensureUserBootstrap(firebaseUser: FirebaseUser): Result<Unit> {
     val uid = firebaseUser.uid
     return try {
@@ -59,12 +66,12 @@ class ChatRepository(
 
       val userPrivateRef = db.collection("users").document(uid)
       val privateSnap = userPrivateRef.get().await()
+      val firebaseEmail = firebaseUser.email?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
       if (!privateSnap.exists()) {
-        val email = firebaseUser.email?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
         val payload =
           mapOf(
               "userId" to uid,
-              "email" to email,
+              "email" to firebaseEmail,
               "notificationsEnabled" to false,
               "cameraPermissionEnabled" to false,
               "micPermissionEnabled" to false,
@@ -73,6 +80,15 @@ class ChatRepository(
             )
             .filterValues { it != null }
         userPrivateRef.set(payload).await()
+      } else if (privateSnap.getString("email").isNullOrBlank() && firebaseEmail != null) {
+        userPrivateRef
+          .update(
+            mapOf(
+              "email" to firebaseEmail,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
       }
 
       val isAdmin = AdminConfig.isAdminEmail(firebaseUser.email)
@@ -86,16 +102,25 @@ class ChatRepository(
       if (!profileSnap.exists()) {
         val rawName =
           firebaseUser.displayName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: firebaseUser.email?.substringBefore("@")?.takeIf { it.isNotEmpty() }
-            ?: "Chat User"
-        val displayName = rawName.take(50)
+            ?: if (isAdmin) AdminConfig.ADMIN_DISPLAY_NAME
+            else firebaseUser.email?.substringBefore("@")?.takeIf { it.isNotEmpty() } ?: "Chat User"
+        val displayName =
+          if (isAdmin && rawName.equals("Chat User", ignoreCase = true)) {
+            AdminConfig.ADMIN_DISPLAY_NAME
+          } else {
+            rawName.take(50)
+          }
         val rawHandle =
-          (firebaseUser.email?.substringBefore("@") ?: rawName)
-            .lowercase()
-            .replace(Regex("[^a-z0-9_]"), "_")
-            .trim('_')
-            .ifEmpty { "user_${uid.take(6)}" }
-            .take(30)
+          if (isAdmin) {
+            AdminConfig.ADMIN_HANDLE
+          } else {
+            (firebaseUser.email?.substringBefore("@") ?: rawName)
+              .lowercase()
+              .replace(Regex("[^a-z0-9_]"), "_")
+              .trim('_')
+              .ifEmpty { "user_${uid.take(6)}" }
+              .take(30)
+          }
         val safeHandle =
           if (!isAdmin && rawHandle.equals(AdminConfig.ADMIN_HANDLE, ignoreCase = true)) {
             "${rawHandle}_${uid.take(4)}".take(30)
@@ -103,13 +128,16 @@ class ChatRepository(
             rawHandle
           }
         val avatarUrl = firebaseUser.photoUrl?.toString()?.take(120_000)
+        val initialBio =
+          if (isAdmin) "${AdminConfig.ADMIN_IDENTIFIER} • Verified Admin"
+          else "Hey there! Using Chat Feed."
         val profilePayload =
           mapOf(
               "userId" to uid,
               "displayName" to displayName,
               "username" to safeHandle,
               "usernameVersion" to 1L,
-              "bio" to "Hey there! Using Chat Feed.",
+              "bio" to initialBio,
               "avatarUrl" to avatarUrl,
               "verified" to isAdmin,
               "banned" to false,
@@ -128,16 +156,24 @@ class ChatRepository(
             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
           )
         val isProfileBanned = existingProfile?.banned == true || isRecordedBanned
-        profileRef
-          .update(
-            mapOf(
-              "verified" to isAdmin,
-              "online" to !isProfileBanned,
-              "lastSeenAt" to FieldValue.serverTimestamp(),
-              "updatedAt" to FieldValue.serverTimestamp(),
-            )
+        val bootstrapUpdates =
+          mutableMapOf<String, Any>(
+            "verified" to isAdmin,
+            "online" to !isProfileBanned,
+            "lastSeenAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
           )
-          .await()
+        if (existingProfile?.displayName.isNullOrBlank()) {
+          bootstrapUpdates["displayName"] =
+            if (isAdmin) AdminConfig.ADMIN_DISPLAY_NAME
+            else firebaseUser.displayName?.trim()?.take(50)?.ifEmpty { "Chat User" } ?: "Chat User"
+        }
+        if (existingProfile?.avatarUrl.isNullOrBlank()) {
+          firebaseUser.photoUrl?.toString()?.take(120_000)?.let { photo ->
+            bootstrapUpdates["avatarUrl"] = photo
+          }
+        }
+        profileRef.update(bootstrapUpdates).await()
       }
 
       val globalRoomRef = db.collection("chat_rooms").document(ChatRoom.GLOBAL_ROOM_ID)
@@ -262,18 +298,57 @@ class ChatRepository(
         db.collection("public_profiles").document(uid).update(profileUpdates).await()
       }
 
-      val cleanPin = appLockPin?.trim()?.take(32)?.takeIf { it.length >= 4 }
-      if (cleanPin != null) {
+      val cleanPassword = appLockPin?.trim()?.take(32)?.takeIf { it.length >= 4 }
+      if (cleanPassword != null) {
+        val pwdHash = sha256Hex(cleanPassword)
         db.collection("users")
           .document(uid)
           .update(
             mapOf(
-              "appLockEnabled" to true,
-              "appLockPin" to cleanPin,
+              "accountPasswordHash" to pwdHash,
               "updatedAt" to FieldValue.serverTimestamp(),
             )
           )
           .await()
+
+        val finalProfileSnap = db.collection("public_profiles").document(uid).get().await()
+        val finalProfile =
+          finalProfileSnap.toObject(
+            PublicProfile::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+          )
+        val finalHandle =
+          finalProfile?.username?.takeIf { it.isNotBlank() } ?: cleanHandle ?: "user"
+        val credId = sha256Hex("${finalHandle.lowercase()}:${cleanPassword}")
+        val credRef = db.collection("account_credentials").document(credId)
+        val credSnap = runCatching { credRef.get().await() }.getOrNull()
+        if (credSnap != null && credSnap.exists()) {
+          val updatePayload =
+            mapOf(
+              "ownerUid" to uid,
+              "displayName" to (finalProfile?.displayName ?: cleanName ?: "Chat User").take(50),
+              "bio" to finalProfile?.bio?.take(160),
+              "avatarUrl" to finalProfile?.avatarUrl?.take(120_000),
+              "bannerUrl" to finalProfile?.bannerUrl?.take(120_000),
+              "dateOfBirth" to (finalProfile?.dateOfBirth ?: cleanDob)?.take(30),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null }
+          credRef.update(updatePayload).await()
+        } else {
+          val credPayload =
+            mapOf(
+              "username" to finalHandle.lowercase().take(30),
+              "ownerUid" to uid,
+              "displayName" to (finalProfile?.displayName ?: cleanName ?: "Chat User").take(50),
+              "dateOfBirth" to (finalProfile?.dateOfBirth ?: cleanDob)?.take(30),
+              "bio" to finalProfile?.bio?.take(160),
+              "avatarUrl" to finalProfile?.avatarUrl?.take(120_000),
+              "bannerUrl" to finalProfile?.bannerUrl?.take(120_000),
+              "createdAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null }
+          credRef.set(credPayload).await()
+        }
       }
 
       Result.success(notice)
@@ -281,6 +356,183 @@ class ChatRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun recoverAccountByCredentials(
+    userId: String,
+    rawUsername: String,
+    password: String,
+  ): Result<PublicProfile> {
+    val cleanHandle =
+      rawUsername.trim().removePrefix("@").lowercase().replace(Regex("[^a-z0-9_]"), "_").trim('_').take(30)
+    val cleanPassword = password.trim().take(32)
+    if (cleanHandle.isEmpty()) {
+      return Result.failure(IllegalArgumentException("Please enter a valid @username."))
+    }
+    if (cleanPassword.length < 4) {
+      return Result.failure(IllegalArgumentException("Password must be 4 to 32 characters."))
+    }
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Session user mismatch." }
+      val credId = sha256Hex("${cleanHandle}:${cleanPassword}")
+      val credRef = db.collection("account_credentials").document(credId)
+      val credSnap =
+        try {
+          credRef.get(Source.SERVER).await()
+        } catch (_: Exception) {
+          credRef.get().await()
+        }
+      if (!credSnap.exists()) {
+        return Result.failure(IllegalArgumentException("Invalid @$cleanHandle username or password."))
+      }
+      val cred =
+        credSnap.toObject(
+          AccountCredentialRecord::class.java,
+          DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+        ) ?: return Result.failure(IllegalArgumentException("Could not read credential data."))
+
+      runCatching {
+        credRef.update(
+          mapOf(
+            "ownerUid" to uid,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }
+
+      val isAdmin = AdminConfig.isAdminEmail(auth.currentUser?.email)
+      val targetHandle =
+        if (!isAdmin && cred.username.equals(AdminConfig.ADMIN_HANDLE, ignoreCase = true)) {
+          "user_${uid.take(6)}"
+        } else {
+          cred.username
+        }
+      val profileUpdates =
+        mutableMapOf<String, Any>(
+          "displayName" to cred.displayName.take(50).ifBlank { "Chat User" },
+          "username" to targetHandle,
+          "verified" to isAdmin,
+          "online" to true,
+          "discoverable" to true,
+          "lastSeenAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      cred.bio?.take(160)?.let { profileUpdates["bio"] = it }
+      cred.avatarUrl?.take(120_000)?.let { profileUpdates["avatarUrl"] = it }
+      cred.bannerUrl?.take(120_000)?.let { profileUpdates["bannerUrl"] = it }
+      cred.dateOfBirth?.take(30)?.let { profileUpdates["dateOfBirth"] = it }
+
+      db.collection("public_profiles").document(uid).update(profileUpdates).await()
+
+      db.collection("users").document(uid).update(
+        mapOf(
+          "accountPasswordHash" to sha256Hex(cleanPassword),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      ).await()
+
+      val restoredProfile =
+        db.collection("public_profiles").document(uid).get().await()
+          .toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          ?: PublicProfile(
+            id = uid,
+            userId = uid,
+            displayName = cred.displayName,
+            username = targetHandle,
+            bio = cred.bio,
+            avatarUrl = cred.avatarUrl,
+            bannerUrl = cred.bannerUrl,
+            dateOfBirth = cred.dateOfBirth,
+          )
+
+      Result.success(restoredProfile)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, "account_credentials")
+      Result.failure(e)
+    }
+  }
+
+  suspend fun changeAccountPassword(
+    userId: String,
+    username: String,
+    currentPassword: String?,
+    newPassword: String,
+    profile: PublicProfile?,
+  ): Result<Unit> {
+    val cleanNew = newPassword.trim().take(32)
+    if (cleanNew.length < 4) {
+      return Result.failure(IllegalArgumentException("New password must be 4 to 32 characters."))
+    }
+    val cleanHandle =
+      username.trim().removePrefix("@").lowercase().replace(Regex("[^a-z0-9_]"), "_").trim('_').take(30)
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Session user mismatch." }
+
+      val userSnap = db.collection("users").document(uid).get().await()
+      val existingHash = userSnap.getString("accountPasswordHash")
+      if (!existingHash.isNullOrBlank()) {
+        val curClean = currentPassword?.trim().orEmpty()
+        if (sha256Hex(curClean) != existingHash) {
+          return Result.failure(IllegalArgumentException("Current password is incorrect."))
+        }
+      }
+
+      val newCredId = sha256Hex("${cleanHandle}:${cleanNew}")
+      val newCredRef = db.collection("account_credentials").document(newCredId)
+      val newCredSnap = runCatching { newCredRef.get().await() }.getOrNull()
+      if (newCredSnap != null && newCredSnap.exists()) {
+        newCredRef.update(
+          mapOf(
+            "ownerUid" to uid,
+            "displayName" to (profile?.displayName ?: "Chat User").take(50),
+            "bio" to profile?.bio?.take(160),
+            "avatarUrl" to profile?.avatarUrl?.take(120_000),
+            "bannerUrl" to profile?.bannerUrl?.take(120_000),
+            "dateOfBirth" to profile?.dateOfBirth?.take(30),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ).filterValues { it != null }
+        ).await()
+      } else {
+        val payload =
+          mapOf(
+            "username" to cleanHandle,
+            "ownerUid" to uid,
+            "displayName" to (profile?.displayName ?: "Chat User").take(50),
+            "bio" to profile?.bio?.take(160),
+            "avatarUrl" to profile?.avatarUrl?.take(120_000),
+            "bannerUrl" to profile?.bannerUrl?.take(120_000),
+            "dateOfBirth" to profile?.dateOfBirth?.take(30),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ).filterValues { it != null }
+        newCredRef.set(payload).await()
+      }
+
+      db.collection("users").document(uid).update(
+        mapOf(
+          "accountPasswordHash" to sha256Hex(cleanNew),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      ).await()
+
+      if (!currentPassword.isNullOrBlank()) {
+        val oldCredId = sha256Hex("${cleanHandle}:${currentPassword.trim()}")
+        if (oldCredId != newCredId) {
+          runCatching { db.collection("account_credentials").document(oldCredId).delete().await() }
+        }
+      }
+
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, "users/$userId")
       Result.failure(e)
     }
   }
@@ -748,6 +1000,170 @@ class ChatRepository(
     }
   }
 
+  private suspend fun unhideDeletedRoom(userId: String, roomId: String) {
+    if (roomId.isBlank()) return
+    runCatching {
+      db.collection("users")
+        .document(userId)
+        .update(
+          mapOf(
+            "deletedRoomIds" to FieldValue.arrayRemove(roomId),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+    }
+  }
+
+  suspend fun setRoomDeletedForUser(
+    userId: String,
+    roomId: String,
+    deleted: Boolean = true,
+  ): Result<Unit> {
+    val path = "users/$userId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cannot delete chats for another user." }
+      require(roomId.isNotBlank()) { "Room ID is required." }
+      val op =
+        if (deleted) FieldValue.arrayUnion(roomId) else FieldValue.arrayRemove(roomId)
+      db.collection("users")
+        .document(uid)
+        .update(
+          mapOf(
+            "deletedRoomIds" to op,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun setUserBlocked(
+    userId: String,
+    targetId: String,
+    blocked: Boolean,
+  ): Result<Unit> {
+    val path = "users/$userId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cannot update block list for another user." }
+      val cleanTarget = targetId.trim().take(128)
+      require(cleanTarget.isNotBlank() && cleanTarget != uid) { "Invalid target user." }
+      val op =
+        if (blocked) FieldValue.arrayUnion(cleanTarget) else FieldValue.arrayRemove(cleanTarget)
+      db.collection("users")
+        .document(uid)
+        .update(
+          mapOf(
+            "blockedUserIds" to op,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun renameChatForUser(
+    userId: String,
+    room: ChatRoom,
+    newTitle: String,
+  ): Result<Unit> {
+    val path = "users/$userId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Cannot rename chats for another user." }
+      val cleanTitle = newTitle.trim().take(60)
+      require(cleanTitle.isNotEmpty()) { "Chat name cannot be empty." }
+      db.collection("users")
+        .document(uid)
+        .update(
+          mapOf(
+            "renamedRooms.${room.id}" to cleanTitle,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        )
+        .await()
+
+      if (room.createdBy == uid || (room.type == ChatRoom.TYPE_DIRECT && uid in room.memberUids)) {
+        runCatching {
+          db.collection("chat_rooms")
+            .document(room.id)
+            .update(
+              mapOf(
+                "title" to cleanTitle,
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            )
+            .await()
+        }
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun permanentlyDeleteChat(
+    userId: String,
+    room: ChatRoom,
+  ): Result<Unit> {
+    if (room.type == ChatRoom.TYPE_GLOBAL) {
+      return Result.failure(IllegalStateException("The global community room cannot be permanently deleted."))
+    }
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Session user mismatch." }
+
+      val messagesSnap = runCatching {
+        db.collection("chat_rooms").document(room.id).collection("messages").get().await()
+      }.getOrNull()
+      messagesSnap?.documents?.forEach { msgDoc ->
+        runCatching {
+          val reactions = msgDoc.reference.collection("reactions").get().await()
+          reactions.documents.forEach { rDoc ->
+            runCatching { rDoc.reference.delete().await() }
+          }
+        }
+        runCatching { msgDoc.reference.delete().await() }
+      }
+
+      db.collection("chat_rooms").document(room.id).delete().await()
+
+      runCatching {
+        db.collection("users").document(uid).update(
+          mapOf(
+            "deletedRoomIds" to FieldValue.arrayRemove(room.id),
+            "renamedRooms.${room.id}" to FieldValue.delete(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+          )
+        ).await()
+      }
+
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, "chat_rooms/${room.id}")
+      Result.failure(e)
+    }
+  }
+
   suspend fun createOrOpenDirectRoom(
     userId: String,
     peer: PublicProfile,
@@ -827,8 +1243,10 @@ class ChatRepository(
                 .await()
                 .toObject(ChatRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 ?: room.copy(addedHandles = updatedHandles, title = peer.displayName)
+            unhideDeletedRoom(uid, refreshed.id)
             return Result.success(refreshed)
           }
+          unhideDeletedRoom(uid, room.id)
           return Result.success(room)
         }
       }
@@ -872,6 +1290,7 @@ class ChatRepository(
             visibility = ChatRoom.VISIBILITY_PRIVATE,
             addedHandles = initialHandles,
           )
+      unhideDeletedRoom(uid, created.id)
       Result.success(created)
     } catch (e: CancellationException) {
       throw e
@@ -995,14 +1414,24 @@ class ChatRepository(
       val docRef = db.collection("statuses").document(statusId)
       db.runTransaction { transaction ->
         val snapshot = transaction.get(docRef)
-        val viewedBy = snapshot.get("viewedBy") as? List<*>? ?: emptyList<Any>()
-        val viewedByStrings = viewedBy.mapNotNull { it?.toString() }
-        if (!viewedByStrings.contains(uid)) {
-          val currentCount = snapshot.getLong("viewCount") ?: 0L
-          transaction.update(docRef, mapOf(
-            "viewCount" to currentCount + 1L,
-            "viewedBy" to FieldValue.arrayUnion(uid)
-          ))
+        if (!snapshot.exists()) return@runTransaction
+        val authorId = snapshot.getString("userId")
+        if (authorId == uid) return@runTransaction
+        val existingViewers =
+          (snapshot.get("viewedBy") as? List<*>?)
+            ?.mapNotNull { it?.toString()?.trim() }
+            ?.filter { it.isNotEmpty() && it != authorId }
+            ?.distinct()
+            .orEmpty()
+        if (uid !in existingViewers) {
+          val nextViewers = existingViewers + uid
+          transaction.update(
+            docRef,
+            mapOf(
+              "viewedBy" to nextViewers,
+              "viewCount" to nextViewers.size.toLong(),
+            ),
+          )
         }
       }.await()
       Result.success(Unit)
@@ -1036,12 +1465,21 @@ class ChatRepository(
     peerAvatarUrl: String?,
     callType: String,
     durationSeconds: Long = 0L,
-  ): Result<Unit> {
+    direction: String = CallLog.DIRECTION_OUTGOING,
+    seen: Boolean = false,
+    voiceCallId: String? = null,
+    customDocId: String? = null,
+  ): Result<String> {
     var path = "users/$userId/call_logs"
     return try {
       val uid = requireUserId()
       check(uid == userId) { "Session user changed." }
-      val docRef = db.collection("users").document(uid).collection("call_logs").document()
+      val docRef =
+        if (customDocId != null) {
+          db.collection("users").document(uid).collection("call_logs").document(customDocId)
+        } else {
+          db.collection("users").document(uid).collection("call_logs").document()
+        }
       path = docRef.path
       val payload =
         mapOf(
@@ -1050,13 +1488,15 @@ class ChatRepository(
             "peerName" to peerName.trim().take(50).ifBlank { "Contact" },
             "peerAvatarUrl" to peerAvatarUrl?.trim()?.take(120_000)?.takeIf { it.isNotEmpty() },
             "callType" to callType,
-            "direction" to CallLog.DIRECTION_OUTGOING,
+            "direction" to direction,
             "durationSeconds" to durationSeconds.coerceIn(0L, 86400L),
+            "seen" to seen,
+            "voiceCallId" to voiceCallId?.trim()?.take(128)?.takeIf { it.isNotEmpty() },
             "createdAt" to FieldValue.serverTimestamp(),
           )
           .filterValues { it != null }
       docRef.set(payload).await()
-      Result.success(Unit)
+      Result.success(docRef.id)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -1065,8 +1505,35 @@ class ChatRepository(
     }
   }
 
+  suspend fun markCallLogSeen(
+    userId: String,
+    logId: String,
+    durationSeconds: Long? = null,
+  ): Result<Unit> {
+    val path = "users/$userId/call_logs/$logId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Session user changed." }
+      val updates = mutableMapOf<String, Any>("seen" to true)
+      if (durationSeconds != null) {
+        updates["durationSeconds"] = durationSeconds.coerceIn(0L, 86400L)
+      }
+      db.collection("users").document(uid).collection("call_logs").document(logId).update(updates).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
   fun observeModerationReports(): Flow<List<ModerationReport>> = flow {
     val uid = requireUserId()
+    if (!AdminConfig.isAdminEmail(auth.currentUser?.email)) {
+      emit(emptyList())
+      return@flow
+    }
     val path = "reports"
     emitAll(
       db.collection(path)
@@ -1135,13 +1602,16 @@ class ChatRepository(
     val path = "reports/$reportId"
     return try {
       requireUserId()
-      val reviewerEmail = auth.currentUser?.email ?: "admin"
+      val reviewerEmail = auth.currentUser?.email
+      require(AdminConfig.isAdminEmail(reviewerEmail)) {
+        "Only authorized admin (${AdminConfig.ADMIN_EMAIL}) can ignore reports."
+      }
       db.collection("reports")
         .document(reportId)
         .update(
           mapOf(
             "status" to ModerationReport.STATUS_IGNORED,
-            "reviewedByEmail" to reviewerEmail,
+            "reviewedByEmail" to (reviewerEmail ?: AdminConfig.ADMIN_EMAIL),
             "updatedAt" to FieldValue.serverTimestamp(),
           )
         )
@@ -1164,7 +1634,11 @@ class ChatRepository(
     val path = "public_profiles/$targetUserId"
     return try {
       val uid = requireUserId()
-      val reviewerEmail = auth.currentUser?.email ?: "admin"
+      val reviewerEmail = auth.currentUser?.email
+      require(AdminConfig.isAdminEmail(reviewerEmail)) {
+        "Only authorized admin (${AdminConfig.ADMIN_EMAIL}) can ban or recover users."
+      }
+      val safeReviewerEmail = reviewerEmail ?: AdminConfig.ADMIN_EMAIL
       val cleanTargetId = targetUserId.trim().take(128)
       require(cleanTargetId.isNotBlank() && cleanTargetId != uid) {
         "Cannot ban your own account."
@@ -1204,7 +1678,7 @@ class ChatRepository(
                   ?: "Account ${cleanTargetId.take(8)}"),
               "username" to targetProfile?.username?.takeIf { it.isNotBlank() },
               "reason" to cleanReason,
-              "bannedBy" to reviewerEmail.take(120),
+              "bannedBy" to safeReviewerEmail.take(120),
               "bannedAt" to FieldValue.serverTimestamp(),
               "updatedAt" to FieldValue.serverTimestamp(),
             )
@@ -1226,7 +1700,7 @@ class ChatRepository(
           .update(
             mapOf(
               "status" to nextStatus,
-              "reviewedByEmail" to reviewerEmail,
+              "reviewedByEmail" to safeReviewerEmail,
               "updatedAt" to FieldValue.serverTimestamp(),
             )
           )
@@ -1296,6 +1770,24 @@ class ChatRepository(
       require(peerId.isNotBlank() && peerId != uid) {
         "Select another user for a voice call."
       }
+      runCatching {
+        val existingCalls =
+          db.collection("voice_calls")
+            .whereEqualTo("callerUid", uid)
+            .get()
+            .await()
+        existingCalls.documents.forEach { doc ->
+          val st = doc.getString("status")
+          if (st == VoiceCallSession.STATUS_RINGING || st == VoiceCallSession.STATUS_CONNECTED) {
+            doc.reference.update(
+              mapOf(
+                "status" to VoiceCallSession.STATUS_ENDED,
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            ).await()
+          }
+        }
+      }
       val docRef = db.collection("voice_calls").document()
       path = docRef.path
       val cleanCallerName = callerName.trim().take(50).ifEmpty { "Chat User" }
@@ -1313,6 +1805,7 @@ class ChatRepository(
             "callerMuted" to false,
             "calleeMuted" to false,
             "speakerOn" to false,
+            "seenByCallee" to false,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
           )
@@ -1333,6 +1826,7 @@ class ChatRepository(
             calleeAvatarUrl = peerAvatarUrl,
             roomId = roomId,
             status = VoiceCallSession.STATUS_RINGING,
+            seenByCallee = false,
           )
       Result.success(session)
     } catch (e: CancellationException) {
@@ -1349,6 +1843,7 @@ class ChatRepository(
     callerMuted: Boolean? = null,
     calleeMuted: Boolean? = null,
     speakerOn: Boolean? = null,
+    seenByCallee: Boolean? = null,
   ): Result<Unit> {
     val path = "voice_calls/$callId"
     return try {
@@ -1359,6 +1854,7 @@ class ChatRepository(
       if (callerMuted != null) updates["callerMuted"] = callerMuted
       if (calleeMuted != null) updates["calleeMuted"] = calleeMuted
       if (speakerOn != null) updates["speakerOn"] = speakerOn
+      if (seenByCallee != null && seenByCallee) updates["seenByCallee"] = true
       db.collection("voice_calls").document(callId).update(updates).await()
       Result.success(Unit)
     } catch (e: CancellationException) {

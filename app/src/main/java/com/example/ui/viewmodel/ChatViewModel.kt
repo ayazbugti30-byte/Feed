@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.MessageRepository
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatRoom
+import com.example.data.model.MessageReaction
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -68,6 +70,41 @@ class ChatViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
         initialValue = UiState.Loading,
+      )
+
+  val reactionsByMessageId: StateFlow<Map<String, List<MessageReaction>>> =
+    _target
+      .flatMapLatest { currentTarget ->
+        if (currentTarget == null) {
+          flowOf(emptyMap())
+        } else {
+          val messageIdsFlow =
+            messages
+              .map { state ->
+                (state as? UiState.Success)?.data?.map { it.id }.orEmpty()
+              }
+              .distinctUntilChanged()
+          messageRepository
+            .observeReactionsForMessages(
+              collectionPath = currentTarget.collectionPath,
+              roomVisibility = currentTarget.visibility,
+              userId = currentUserId,
+              messageIdsFlow = messageIdsFlow,
+            )
+            .catch { error ->
+              val firestoreError =
+                generateSequence(error) { it.cause }
+                  .filterIsInstance<FirebaseFirestoreException>()
+                  .firstOrNull()
+              if (firestoreError == null && error is CancellationException) throw error
+              emit(emptyMap())
+            }
+        }
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = emptyMap(),
       )
 
   fun bindToRoom(room: ChatRoom?) {
@@ -194,6 +231,24 @@ class ChatViewModel(
     if (messageIds.isEmpty()) return
     viewModelScope.launch {
       messageRepository.markMessagesAsRead(active.collectionPath, messageIds)
+    }
+  }
+
+  fun toggleReaction(message: ChatMessage, emoji: String, userName: String) {
+    val active = _target.value ?: return
+    viewModelScope.launch {
+      messageRepository
+        .toggleMessageReaction(
+          collectionPath = active.collectionPath,
+          messageId = message.id,
+          emoji = emoji,
+          userName = userName,
+          roomVisibility = active.visibility,
+          memberUids = active.memberUids,
+        )
+        .onFailure { err ->
+          _feedbackMessage.value = err.localizedMessage ?: "Failed to update reaction"
+        }
     }
   }
 

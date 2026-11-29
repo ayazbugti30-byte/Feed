@@ -130,8 +130,10 @@ fun PeopleDirectoryView(
   profilesState: UiState<List<PublicProfile>>,
   currentUserId: String,
   searchQuery: String,
+  bannedIds: Set<String> = emptySet(),
   onStartChat: (PublicProfile) -> Unit,
   onReportUser: (PublicProfile) -> Unit = {},
+  onPreviewProfile: ((PublicProfile) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   when (profilesState) {
@@ -160,6 +162,7 @@ fun PeopleDirectoryView(
           modifier = modifier.fillMaxSize(),
         ) {
           items(filtered, key = { it.userId }) { person ->
+            val isPersonBanned = person.banned || person.userId in bannedIds
             val isVerified =
               AdminConfig.hasExclusiveBlueTick(
                 verified = person.verified,
@@ -167,11 +170,11 @@ fun PeopleDirectoryView(
               )
             Surface(
               shape = RoundedCornerShape(20.dp),
-              color = if (person.banned) Color(0xFFFFF5F5) else MaterialTheme.colorScheme.surface,
+              color = if (isPersonBanned) Color(0xFFFFF5F5) else MaterialTheme.colorScheme.surface,
               border =
                 BorderStroke(
                   1.dp,
-                  if (person.banned) Color(0xFFFCA5A5) else PaleBlueBorder.copy(alpha = 0.65f),
+                  if (isPersonBanned) Color(0xFFFCA5A5) else PaleBlueBorder.copy(alpha = 0.65f),
                 ),
               modifier = Modifier.fillMaxWidth(),
             ) {
@@ -183,7 +186,15 @@ fun PeopleDirectoryView(
                   name = person.displayName,
                   avatarUrl = person.avatarUrl,
                   size = 50.dp,
-                  showOnlineDot = person.online && !person.banned,
+                  showOnlineDot = person.online && !isPersonBanned,
+                  modifier =
+                    if (onPreviewProfile != null) {
+                      Modifier.clip(CircleShape)
+                        .clickable { onPreviewProfile(person) }
+                        .testTag("people_avatar_${person.userId}")
+                    } else {
+                      Modifier
+                    },
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -201,7 +212,7 @@ fun PeopleDirectoryView(
                     if (isVerified) {
                       VerifiedBlueTickBadge()
                     }
-                    if (person.banned) {
+                    if (isPersonBanned) {
                       BannedStatusChip()
                     }
                   }
@@ -210,7 +221,7 @@ fun PeopleDirectoryView(
                     style = MaterialTheme.typography.labelMedium,
                     color = PrimaryBlue,
                   )
-                  if (person.banned) {
+                  if (isPersonBanned) {
                     Text(
                       text = "Account banned",
                       style = MaterialTheme.typography.bodySmall,
@@ -242,7 +253,7 @@ fun PeopleDirectoryView(
                   shape = RoundedCornerShape(20.dp),
                   colors =
                     ButtonDefaults.buttonColors(
-                      containerColor = if (person.banned) Color(0xFF94A3B8) else PrimaryBlue
+                      containerColor = if (isPersonBanned) Color(0xFF94A3B8) else PrimaryBlue
                     ),
                   contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                   modifier = Modifier.testTag("chat_with_${person.userId}"),
@@ -254,7 +265,7 @@ fun PeopleDirectoryView(
                   )
                   Spacer(modifier = Modifier.width(6.dp))
                   Text(
-                    text = if (person.banned) "Banned" else "Chat",
+                    text = if (isPersonBanned) "Banned" else "Chat",
                     style = MaterialTheme.typography.labelMedium,
                   )
                 }
@@ -413,8 +424,12 @@ fun StatusFeedView(
                           tint = PrimaryBlue,
                           modifier = Modifier.size(13.dp),
                         )
+                        val uniqueViews =
+                          status.viewedBy.filter { it.isNotBlank() && it != status.userId }.distinct().size.toLong()
+                        val displayViewCount =
+                          if (status.viewedBy.isNotEmpty()) uniqueViews else status.viewCount
                         Text(
-                          text = "${status.viewCount} views",
+                          text = "$displayViewCount ${if (displayViewCount == 1L) "view" else "views"}",
                           style = MaterialTheme.typography.labelSmall,
                           color = PrimaryBlue,
                         )

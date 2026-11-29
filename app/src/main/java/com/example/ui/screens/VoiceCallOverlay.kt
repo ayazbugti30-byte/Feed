@@ -3,12 +3,14 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -185,10 +187,17 @@ fun VoiceCallOverlay(
   val dockBtnIconColor = if (isDarkTheme) Color(0xFFE9EDEF) else Color(0xFF111B21)
   val dockBtnActiveIconColor = if (isDarkTheme) Color(0xFF111B21) else Color.White
 
+  BackHandler(onBack = onMinimize)
+
   Box(
     modifier =
       modifier
         .fillMaxSize()
+        .clickable(
+          interactionSource = remember { MutableInteractionSource() },
+          indication = null,
+          onClick = {},
+        )
         .testTag("voice_call_overlay")
   ) {
     // Subtle WhatsApp-style doodle wallpaper in light/dark theme behind the call screen
